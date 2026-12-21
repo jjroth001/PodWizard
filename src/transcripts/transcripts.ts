@@ -2,6 +2,7 @@ import type { SQLiteDatabase } from 'expo-sqlite';
 
 import { inTransaction } from '@/db/library';
 import { getSettings, setSetting } from '@/db/settings';
+import { basicAuth, getFeedLogin, sameSite } from '@/feeds/credentials';
 import { fetchWithTimeout } from '@/lib/http';
 
 import { AD_DETECTION_VERSION, brandsInSegments, COMMON_SPONSORS, findAdSegments } from './ads';
@@ -45,13 +46,19 @@ export async function detectTranscriptAds(db: SQLiteDatabase, episodeId: number,
       await db.runAsync(
         `INSERT INTO ad_segment (episode_id, start_s, end_s, layer, confidence)
          SELECT ?, ?, ?, 4, ? WHERE NOT EXISTS (
-           SELECT 1 FROM ad_segment WHERE episode_id = ? AND layer = 4 AND ABS(start_s - ?) < 5)`,
+           SELECT 1 FROM ad_segment WHERE episode_id = ? AND (
+             (layer = 4 AND ABS(start_s - ?) < 5) OR
+             (user_verdict = 'not_ad' AND end_s > ? AND start_s < ?)
+           )
+         )`,
         episodeId,
         s.start,
         s.end,
         s.confidence,
         episodeId,
         s.start,
+        s.start,
+        s.end,
       );
     }
   });
@@ -97,10 +104,25 @@ export async function ensureTranscript(
   const episode = await db.getFirstAsync<{
     transcript_url: string | null;
     transcript_type: string | null;
-  }>('SELECT transcript_url, transcript_type FROM episode WHERE id = ?', episodeId);
+    feed_url: string;
+  }>(
+    `SELECT e.transcript_url, e.transcript_type, p.feed_url
+     FROM episode e JOIN podcast p ON p.id = e.podcast_id
+     WHERE e.id = ?`,
+    episodeId,
+  );
   if (!episode?.transcript_url) return null;
   try {
-    const response = await fetchWithTimeout(episode.transcript_url, {}, 30_000);
+    const settings = await getSettings(db);
+    const headers: Record<string, string> = {};
+    if (
+      settings.privateFeeds.includes(episode.feed_url) &&
+      sameSite(episode.feed_url, episode.transcript_url)
+    ) {
+      const login = await getFeedLogin(episode.feed_url);
+      if (login) headers.Authorization = basicAuth(login);
+    }
+    const response = await fetchWithTimeout(episode.transcript_url, { headers }, 30_000);
     if (!response.ok) return null;
     const cues = parseTranscript(
       await response.text(),
@@ -115,7 +137,6 @@ export async function ensureTranscript(
       JSON.stringify(cues),
       Date.now(),
     );
-    const settings = await getSettings(db);
     if (settings.adSkip) await detectTranscriptAds(db, episodeId, cues);
     return cues;
   } catch {

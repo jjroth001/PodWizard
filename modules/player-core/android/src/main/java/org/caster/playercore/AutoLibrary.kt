@@ -6,10 +6,13 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.CommandButton
 import androidx.media3.session.LibraryResult
@@ -43,10 +46,17 @@ internal object AutoLibrary {
     val artwork: String?,
     val uri: String,
     val positionMs: Long,
+    val speed: Float? = null,
+    val trimSilence: String? = null,
+    val volumeBoost: Boolean? = null,
+    val skipStartMs: Long = 0L,
   )
 
   private data class Node(val id: String, val title: String, val artwork: String?, val children: List<Node>, val episodes: List<String>)
 
+  private val mainHandler = Handler(Looper.getMainLooper())
+  @Volatile private var revision = 0L
+  private var loadedRevision = -1L
   private var loadedAt = 0L
   private var root: Node = Node(ROOT, "Pod Wizard", null, emptyList(), emptyList())
   private val nodes = HashMap<String, Node>()
@@ -54,17 +64,33 @@ internal object AutoLibrary {
 
   fun file(context: Context) = File(context.filesDir, "auto.json")
 
+  @Synchronized
   fun write(context: Context, json: String) {
-    file(context).writeText(json)
-    loadedAt = 0
+    val f = file(context)
+    val part = File(f.path + ".part")
+    part.writeText(json)
+    if (!part.renameTo(f)) {
+      f.writeText(json)
+      part.delete()
+    }
+    revision++
+    mainHandler.post {
+      (PlayerCore.session as? MediaLibrarySession)?.let { s ->
+        listOf(ROOT, "upnext", "progress", "new", "downloads", "playlists", "podcasts").forEach {
+          runCatching { s.notifyChildrenChanged(it, Int.MAX_VALUE, null) }
+        }
+      }
+    }
   }
 
   private var appContext: Context? = null
 
+  @Synchronized
   private fun load(context: Context) {
     appContext = context.applicationContext
     val f = file(context)
-    if (!f.exists() || f.lastModified() == loadedAt) return
+    if (!f.exists() || (loadedRevision == revision && f.lastModified() == loadedAt)) return
+    loadedRevision = revision
     loadedAt = f.lastModified()
     nodes.clear()
     episodes.clear()
@@ -74,6 +100,22 @@ internal object AutoLibrary {
       return (0 until array.length()).map { i ->
         val e = array.getJSONObject(i)
         val id = "ep:${e.getLong("id")}"
+        val speed =
+          if (e.has("speed") && !e.isNull("speed")) {
+            e.optDouble("speed", Double.NaN).takeIf { !it.isNaN() }?.toFloat()
+          } else null
+        val trimSilence =
+          if (e.has("trimSilence") && !e.isNull("trimSilence")) {
+            e.optString("trimSilence").ifEmpty { null }
+          } else null
+        val volumeBoost =
+          if (e.has("volumeBoost") && !e.isNull("volumeBoost")) {
+            e.optBoolean("volumeBoost")
+          } else null
+        val skipStartMs =
+          if (e.has("skipStartMs") && !e.isNull("skipStartMs")) {
+            e.optLong("skipStartMs", 0L).coerceAtLeast(0L)
+          } else 0L
         episodes[id] = Episode(
           id,
           e.getString("title"),
@@ -81,6 +123,10 @@ internal object AutoLibrary {
           e.optString("artwork").ifEmpty { null },
           e.getString("uri"),
           e.optLong("positionMs", 0),
+          speed,
+          trimSilence,
+          volumeBoost,
+          skipStartMs,
         )
         id
       }
@@ -147,8 +193,19 @@ internal object AutoLibrary {
     object : MediaLibrarySession.Callback {
       override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
         if (!trusted(context, session, controller)) {
+          val playerCommands = Player.Commands.Builder()
+            .addAll(
+              Player.COMMAND_PLAY_PAUSE,
+              Player.COMMAND_SEEK_BACK,
+              Player.COMMAND_SEEK_FORWARD,
+              Player.COMMAND_SEEK_TO_NEXT,
+              Player.COMMAND_SEEK_TO_PREVIOUS,
+              Player.COMMAND_STOP,
+            )
+            .build()
           return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
             .setAvailableSessionCommands(MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS)
+            .setAvailablePlayerCommands(playerCommands)
             .build()
         }
         val commands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS.buildUpon()
@@ -192,8 +249,11 @@ internal object AutoLibrary {
         if (!trusted(context, session, browser)) {
           return Futures.immediateFuture(LibraryResult.ofError(LibraryResult.RESULT_ERROR_PERMISSION_DENIED))
         }
-        load(context)
-        return Futures.immediateFuture(LibraryResult.ofItem(folderItem(root), params))
+        val item = synchronized(this@AutoLibrary) {
+          load(context)
+          folderItem(root)
+        }
+        return Futures.immediateFuture(LibraryResult.ofItem(item, params))
       }
 
       override fun onGetChildren(
@@ -207,9 +267,11 @@ internal object AutoLibrary {
         if (!trusted(context, session, browser)) {
           return Futures.immediateFuture(LibraryResult.ofError(LibraryResult.RESULT_ERROR_PERMISSION_DENIED))
         }
-        load(context)
-        val node = nodes[parentId] ?: return Futures.immediateFuture(LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE))
-        val all = node.children.map(::folderItem) + node.episodes.mapNotNull { episodes[it] }.map(::episodeItem)
+        val all = synchronized(this@AutoLibrary) {
+          load(context)
+          val node = nodes[parentId] ?: return@synchronized null
+          node.children.map(::folderItem) + node.episodes.mapNotNull { episodes[it] }.map(::episodeItem)
+        } ?: return Futures.immediateFuture(LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE))
         val from = (page * pageSize).coerceAtMost(all.size)
         val to = (from + pageSize).coerceAtMost(all.size)
         return Futures.immediateFuture(LibraryResult.ofItemList(all.subList(from, to), params))
@@ -223,8 +285,10 @@ internal object AutoLibrary {
         if (!trusted(context, session, browser)) {
           return Futures.immediateFuture(LibraryResult.ofError(LibraryResult.RESULT_ERROR_PERMISSION_DENIED))
         }
-        load(context)
-        val item = episodes[mediaId]?.let(::episodeItem) ?: nodes[mediaId]?.let(::folderItem)
+        val item = synchronized(this@AutoLibrary) {
+          load(context)
+          episodes[mediaId]?.let(::episodeItem) ?: nodes[mediaId]?.let(::folderItem)
+        }
         return Futures.immediateFuture(
           item?.let { LibraryResult.ofItem(it, null) } ?: LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE)
         )
@@ -235,10 +299,15 @@ internal object AutoLibrary {
         controller: MediaSession.ControllerInfo,
         mediaItems: MutableList<MediaItem>,
       ): ListenableFuture<MutableList<MediaItem>> {
-        load(context)
-        val resolved = mediaItems.mapNotNull { item ->
-          episodes[item.mediaId]?.let(::forPlayer)
-            ?: item.takeIf { it.localConfiguration != null } // already playable (from the app)
+        if (!trusted(context, mediaSession, controller)) {
+          return Futures.immediateFuture(mutableListOf())
+        }
+        val resolved = synchronized(this@AutoLibrary) {
+          load(context)
+          mediaItems.mapNotNull { item ->
+            episodes[item.mediaId]?.let(::forPlayer)
+              ?: item.takeIf { it.localConfiguration != null } // already playable (from the app)
+          }
         }
         return Futures.immediateFuture(resolved.toMutableList())
       }
@@ -250,13 +319,51 @@ internal object AutoLibrary {
         startIndex: Int,
         startPositionMs: Long,
       ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
-        load(context)
-        val resolved = mediaItems.mapNotNull { item ->
-          episodes[item.mediaId]?.let(::forPlayer) ?: item.takeIf { it.localConfiguration != null }
+        if (!trusted(context, mediaSession, controller)) {
+          return Futures.immediateFuture(MediaSession.MediaItemsWithStartPosition(emptyList(), 0, 0L))
         }
-        // Picked in the car: resume where the app last saved this episode.
-        val resume = mediaItems.firstOrNull()?.let { episodes[it.mediaId]?.positionMs }
-        val position = if (startPositionMs == C.TIME_UNSET && resume != null) resume else startPositionMs
+        val (resolved, pickedEp, position) = synchronized(this@AutoLibrary) {
+          load(context)
+          val base = mediaItems.mapNotNull { item ->
+            episodes[item.mediaId]?.let(::forPlayer) ?: item.takeIf { it.localConfiguration != null }
+          }.toMutableList()
+          val firstId = mediaItems.firstOrNull()?.mediaId
+          val picked = firstId?.let { episodes[it] }
+          if (mediaItems.size == 1 && firstId != null && picked != null) {
+            val upNextIds = nodes["upnext"]?.episodes ?: emptyList()
+            val idx = upNextIds.indexOf(firstId)
+            val remainingIds =
+              if (idx >= 0) upNextIds.drop(idx + 1)
+              else upNextIds.filter { it != firstId }
+            for (epId in remainingIds) {
+              episodes[epId]?.let { base.add(forPlayer(it)) }
+            }
+          }
+          // Picked in the car: resume where the app last saved this episode.
+          val resume = picked?.positionMs
+          var pos = if (startPositionMs == C.TIME_UNSET && resume != null) resume else startPositionMs
+          if (picked != null && picked.skipStartMs > 0L && pos < picked.skipStartMs) {
+            pos = picked.skipStartMs
+          }
+          Triple(base as List<MediaItem>, picked, pos)
+        }
+        if (pickedEp != null) {
+          val applySettings = Runnable {
+            pickedEp.speed?.let { PlayerCore.setSpeed(it) }
+            pickedEp.trimSilence?.let { level ->
+              PlayerCore.setTrimLevel(
+                when (level) {
+                  "mild" -> TrimLevel.MILD
+                  "aggressive" -> TrimLevel.AGGRESSIVE
+                  else -> TrimLevel.OFF
+                }
+              )
+            }
+            pickedEp.volumeBoost?.let { PlayerCore.setVolumeBoost(it) }
+          }
+          if (Looper.myLooper() == Looper.getMainLooper()) applySettings.run()
+          else mainHandler.post(applySettings)
+        }
         return Futures.immediateFuture(
           MediaSession.MediaItemsWithStartPosition(resolved, if (startIndex == C.INDEX_UNSET) 0 else startIndex, position)
         )

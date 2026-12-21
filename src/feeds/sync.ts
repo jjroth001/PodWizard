@@ -19,7 +19,7 @@ import {
   parseFeedInSteps,
   type ParsedFeed,
 } from './parse-feed';
-import { rememberFeedLogin } from './private';
+import { rememberFeedLogin, syncPrivateLogins } from './private';
 
 const USER_AGENT = 'PodWizard/1.0 (Android; open-source podcast player)';
 
@@ -83,6 +83,18 @@ export async function fetchFeed(
   };
 }
 
+function parseShowHead(xml: string, url: string): ParsedFeed {
+  const head = xml.indexOf('<item');
+  if (head !== -1) {
+    try {
+      return parseFeed(`${xml.slice(0, head)}</channel></rss>`, url);
+    } catch {
+      // fall through to full parse
+    }
+  }
+  return parseFeed(xml, url);
+}
+
 /**
  * A show's name, author and cover from its feed, without its episodes (only the part before
  * the first episode is read), for showing a podcast you don't follow. Null if it isn't a feed.
@@ -91,11 +103,19 @@ export async function fetchShowInfo(
   url: string,
 ): Promise<{ title: string; author: string | null; artworkUrl: string | null } | null> {
   try {
+    const start = await PlayerCore?.feedStart(url, 0).catch(() => null);
+    if (start) {
+      try {
+        const feed = parseShowHead(start, url);
+        return { title: feed.title, author: feed.author, artworkUrl: feed.artworkUrl };
+      } catch {
+        // fall back to full fetch
+      }
+    }
     const response = await fetchWithTimeout(url, { headers: { 'User-Agent': USER_AGENT } }, 20_000);
     if (!response.ok) return null;
     const xml = await response.text();
-    const head = xml.indexOf('<item');
-    const feed = parseFeed(head === -1 ? xml : `${xml.slice(0, head)}</channel></rss>`, url);
+    const feed = parseShowHead(xml, url);
     return { title: feed.title, author: feed.author, artworkUrl: feed.artworkUrl };
   } catch {
     return null;
@@ -109,7 +129,10 @@ export async function fetchShowInfo(
 export async function openFeed(db: SQLiteDatabase, address: string): Promise<number> {
   // A sign-in written into the address is kept encrypted, not in the saved address.
   const { url, login } = splitLogin(address);
-  if (login) await rememberFeedLogin(db, url, login);
+  if (login) {
+    await rememberFeedLogin(db, url, login);
+    await syncPrivateLogins(db);
+  }
   const existing = await findPodcastByFeed(db, url);
   if (existing) return existing.id;
   opening++;
@@ -189,12 +212,12 @@ function streamNewFeed(db: SQLiteDatabase, url: string, done: () => void): Promi
       .then(async (result) => {
         if (result.status !== 'ok')
           throw new FeedError('This address didn’t return a podcast feed.');
+        full = true;
         const saved = await save(result.feed, result);
         // Only the newest episode of a show you've just opened counts as new. The quick start
         // set that from the feed's first few episodes, which in a feed that lists its oldest
         // first (a serial, an audiobook) are the oldest: every later one then showed as new.
         if (brandNew) await newestOnlyIsNew(db, saved);
-        full = true;
         if (id == null) {
           id = saved;
           resolve(saved);

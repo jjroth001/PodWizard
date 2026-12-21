@@ -46,6 +46,13 @@ export function downloadModel(model: SpeechModel) {
 }
 
 export function deleteModel(id: string) {
+  const uri = modelUri(id);
+  if (uri && loaded?.uri === uri) {
+    clearTimeout(unloadTimer);
+    const { context } = loaded;
+    loaded = null;
+    void context.release().catch(() => {});
+  }
   PlayerCore?.deleteDownload(modelKey(id));
 }
 
@@ -140,6 +147,9 @@ export function useTranscriptionState(): TranscriptionState {
 export function cancelTranscription() {
   cancelled = true;
   void running?.stop();
+  void (
+    PlayerCore as { cancelDecodeForSpeech?: () => Promise<void> | void } | null
+  )?.cancelDecodeForSpeech?.();
 }
 
 /** Whether a transcript is being made right now (only one can be at a time). */
@@ -241,13 +251,14 @@ async function transcribe(
     if (cues.length === 0) throw new Error('No speech was found in this episode.');
     await db.runAsync(
       `INSERT INTO transcript (episode_id, source, format, cues_json, fetched_at)
-       SELECT ?, 'generated', ?, ?, ? WHERE NOT EXISTS (
-         SELECT 1 FROM transcript WHERE episode_id = ? AND source = 'publisher')`,
+       VALUES (?, 'generated', ?, ?, ?)
+       ON CONFLICT (episode_id) DO UPDATE SET
+         source = 'generated', format = excluded.format, cues_json = excluded.cues_json, fetched_at = excluded.fetched_at
+       WHERE transcript.source != 'publisher'`,
       episodeId,
       `whisper-${model.id}`,
       JSON.stringify(cues),
       Date.now(),
-      episodeId,
     );
     if (settings.adSkip) await detectTranscriptAds(db, episodeId, cues);
     return cues;

@@ -219,6 +219,44 @@ async function runOnce(db: SQLiteDatabase) {
   await prune(db, [...have]);
 }
 
+const GUID_BATCH = 400;
+
+async function lookupEpisodeDates(
+  db: SQLiteDatabase,
+  keys: string[],
+  except: string,
+): Promise<{ existing: { key: string; date: number }[]; missing: string[] }> {
+  const byPodcast = new Map<number, { key: string; guid: string }[]>();
+  for (const key of keys) {
+    if (key === except || isSample(key)) continue;
+    const parts = splitKey(key);
+    if (!parts) continue;
+    const list = byPodcast.get(parts.podcastId) ?? [];
+    list.push({ key, guid: parts.guid });
+    byPodcast.set(parts.podcastId, list);
+  }
+  const existing: { key: string; date: number }[] = [];
+  const missing: string[] = [];
+  for (const [podcastId, items] of byPodcast) {
+    const dates = new Map<string, number | null>();
+    for (let i = 0; i < items.length; i += GUID_BATCH) {
+      const batch = items.slice(i, i + GUID_BATCH);
+      const placeholders = batch.map(() => '?').join(',');
+      const rows = await db.getAllAsync<{ guid: string; pub_date: number | null }>(
+        `SELECT guid, pub_date FROM episode WHERE podcast_id = ? AND guid IN (${placeholders})`,
+        podcastId,
+        ...batch.map((b) => b.guid),
+      );
+      for (const r of rows) dates.set(r.guid, r.pub_date);
+    }
+    for (const item of items) {
+      if (dates.has(item.guid)) existing.push({ key: item.key, date: dates.get(item.guid) ?? 0 });
+      else missing.push(item.key);
+    }
+  }
+  return { existing, missing };
+}
+
 /** The most recently published fingerprinted episodes, other than this one. */
 async function recentKeys(
   db: SQLiteDatabase,
@@ -226,29 +264,46 @@ async function recentKeys(
   except: string,
   limit = COMPARE_WITH,
 ): Promise<string[]> {
-  const dated: { key: string; date: number }[] = [];
-  for (const key of keys) {
-    if (key === except) continue;
-    const parts = splitKey(key);
-    if (!parts) continue;
-    const row = await db.getFirstAsync<{ pub_date: number | null }>(
-      'SELECT pub_date FROM episode WHERE podcast_id = ? AND guid = ?',
-      parts.podcastId,
-      parts.guid,
-    );
-    dated.push({ key, date: row?.pub_date ?? 0 });
-  }
-  return dated
+  const { existing } = await lookupEpisodeDates(db, keys, except);
+  return existing
     .sort((a, b) => b.date - a.date)
     .slice(0, limit)
     .map((d) => d.key);
 }
 
-/** Keeps the newest fingerprints; removes the rest (and any whose episode is gone). */
+/** Keeps the newest fingerprints; removes the rest and any whose episode is gone. */
 async function prune(db: SQLiteDatabase, keys: string[]) {
-  if (!PlayerCore || keys.length <= KEEP) return;
-  const keep = new Set(await recentKeys(db, keys, '', KEEP));
-  for (const key of keys) if (!keep.has(key) && !isSample(key)) PlayerCore.deleteFingerprint(key);
+  if (!PlayerCore) return;
+  const { existing, missing } = await lookupEpisodeDates(db, keys, '');
+  const toDelete = new Set<string>(missing);
+  if (existing.length > KEEP) {
+    const keep = new Set(
+      existing
+        .sort((a, b) => b.date - a.date)
+        .slice(0, KEEP)
+        .map((d) => d.key),
+    );
+    for (const { key } of existing) {
+      if (!keep.has(key)) toDelete.add(key);
+    }
+  }
+  if (toDelete.size === 0) return;
+  for (const key of toDelete) PlayerCore.deleteFingerprint(key);
+  update({ known: new Set(PlayerCore.listFingerprints()) });
+}
+
+/** Deletes all episode fingerprints for a podcast (keeps user-marked `ad:` samples). */
+export function removePodcastFingerprints(podcastId: number) {
+  if (!PlayerCore) return;
+  const prefix = `${podcastId}:`;
+  let deleted = false;
+  for (const key of PlayerCore.listFingerprints()) {
+    if (key.startsWith(prefix)) {
+      PlayerCore.deleteFingerprint(key);
+      deleted = true;
+    }
+  }
+  if (deleted) update({ known: new Set(PlayerCore.listFingerprints()) });
 }
 
 /** Checks the recent episodes against an ad you just marked, so they skip it too. */

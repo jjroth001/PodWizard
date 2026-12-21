@@ -2,7 +2,9 @@ import { addDatabaseChangeListener, type SQLiteDatabase } from 'expo-sqlite';
 import { useSyncExternalStore } from 'react';
 
 import { PlayerCore } from '@modules/player-core/src';
+import { unmarkAdSegment } from '@/ads/mark';
 import { AD_THRESHOLDS } from '@/ads/thresholds';
+import { applyPendingState } from '@/auto/snapshot';
 import {
   dequeue,
   getEpisode,
@@ -34,6 +36,7 @@ import { expectPlayerState } from './use-player';
 let lastState: PlayerState | null = null;
 let lastSavedMs = 0;
 let endedFor: string | null = null;
+let loadSeq = 0;
 
 // --- Small stores the UI reads ------------------------------------------------------------
 
@@ -156,14 +159,12 @@ async function refreshRules(db: SQLiteDatabase, episodeId: number) {
       )
     : [];
   const skips: Skip[] = [
-    ...chapters
-      .filter((c) => c.end_s != null)
-      .map((c) => ({
-        start: c.start_s,
-        end: c.end_s!,
-        label: c.title ? `Skipped “${c.title}”` : 'Skipped chapter',
-        key: `c:${c.start_s}`,
-      })),
+    ...chapters.map((c) => ({
+      start: c.start_s,
+      end: c.end_s ?? episode.duration_s ?? Number.POSITIVE_INFINITY,
+      label: c.title ? `Skipped “${c.title}”` : 'Skipped chapter',
+      key: `c:${c.start_s}`,
+    })),
     ...ads.map((a) => ({
       start: a.start_s,
       end: a.end_s,
@@ -192,11 +193,12 @@ export async function playEpisode(
   episodeId: number,
   { playWhenReady = true, startAtS }: { playWhenReady?: boolean; startAtS?: number } = {},
 ) {
+  const seq = ++loadSeq;
   // Only what's needed to start the audio comes first; the bookkeeping happens alongside it,
   // so pressing play responds straight away.
   const previous = lastState;
   const episode = await getEpisode(db, episodeId);
-  if (!episode) return;
+  if (!episode || seq !== loadSeq) return;
   // Show it starting at once: the button, the episode's row and the mini player switch to it
   // now, not when the player reports back.
   expectPlayerState({
@@ -210,6 +212,7 @@ export async function playEpisode(
   });
   const nowPlayingSaved = setSetting(db, 'nowPlaying', episodeId);
   const options = await optionsFor(db, episode.podcast_id);
+  if (seq !== loadSeq) return;
   let startS = episode.played ? 0 : episode.position_s;
   // Starting within the last few seconds would end it at once; start over instead.
   if (episode.duration_s && startS > episode.duration_s - 10) startS = 0;
@@ -232,6 +235,7 @@ export async function playEpisode(
     startPositionMs: startS * 1000,
     playWhenReady,
   });
+  if (seq !== loadSeq) return;
   await Promise.all([
     engine.setSpeed(options.speed),
     engine.setTrimSilence(options.trimSilence),
@@ -250,12 +254,16 @@ export async function playEpisode(
     nowPlayingSaved,
     refreshRules(db, episodeId),
   ]);
+  if (seq !== loadSeq) return;
   // Chapters and the transcript (which can be megabytes) wait until the audio is playing, so
   // they don't compete with its first seconds on a slow connection.
   void whenPlaying(episodeId).then(() => {
-    void ensureChapters(db, episodeId).then(() => refreshRules(db, episodeId));
+    if (seq !== loadSeq) return;
+    void ensureChapters(db, episodeId).then(() => {
+      if (seq === loadSeq) void refreshRules(db, episodeId);
+    });
     void ensureTranscript(db, episodeId).then((cues) =>
-      cues ? refreshRules(db, episodeId) : undefined,
+      cues && seq === loadSeq ? refreshRules(db, episodeId) : undefined,
     );
   });
 }
@@ -306,12 +314,12 @@ export async function bookmarkNow(db: SQLiteDatabase): Promise<number | null> {
   return id;
 }
 
-/** Jumps to the start of the next chapter, if there is one. */
+/** Jumps to the start of the next selected chapter, if there is one. */
 export async function nextChapter(db: SQLiteDatabase) {
   const state = lastState;
   if (!state?.id) return;
   const next = await db.getFirstAsync<{ start_s: number }>(
-    'SELECT start_s FROM chapter WHERE episode_id = ? AND start_s > ? ORDER BY start_s LIMIT 1',
+    'SELECT start_s FROM chapter WHERE episode_id = ? AND selected = 1 AND start_s > ? ORDER BY start_s LIMIT 1',
     Number(state.id),
     state.positionMs / 1000 + 0.5,
   );
@@ -361,14 +369,11 @@ async function onEnded(db: SQLiteDatabase, id: string) {
   await setPlayed(db, Number(id), true);
   const settings = await getSettings(db);
   if (settings.deletePlayedDownloads) await removeDownload(db, Number(id));
-  if (stopAtEnd.get()) {
-    stopAtEnd.set(false);
-    await engine.pause();
-    return;
-  }
+  const sleeping = stopAtEnd.get();
+  if (sleeping) stopAtEnd.set(false);
   const next = settings.autoPlayNext ? await popQueue(db, settings.upNextShuffle) : null;
   if (next) {
-    await playEpisode(db, next);
+    await playEpisode(db, next, { playWhenReady: !sleeping });
   } else {
     await setSetting(db, 'nowPlaying', null);
     await engine.stop();
@@ -387,9 +392,17 @@ function applyRules(db: SQLiteDatabase, state: PlayerState) {
   }
   const skip = rules.skips.find((s) => !heard.has(s.key) && pos >= s.start && pos < s.end - 0.5);
   if (!skip) return;
-  heard.add(skip.key); // once per range, so seeking back into it on purpose works
   const target = duration ? Math.min(skip.end, duration) : skip.end;
-  trackSkip(rules.id, target - pos);
+  if (!Number.isFinite(target)) return;
+  heard.add(skip.key); // once per range, so seeking back into it on purpose works
+  if (duration && target >= duration - 0.5) {
+    if (endedFor !== state.id) trackSkip(rules.id, Math.max(0, duration - pos));
+    void onEnded(db, state.id);
+    return;
+  }
+  const rulesId = rules.id;
+  const adId = skip.adId;
+  trackSkip(rulesId, target - pos);
   void engine.seekTo(target * 1000);
   skipNotice.set({
     id: Date.now(),
@@ -397,11 +410,27 @@ function applyRules(db: SQLiteDatabase, state: PlayerState) {
     undo: () => {
       void engine.seekTo(skip.start * 1000);
       // "That wasn't an ad": remember it, so it isn't skipped next time either.
-      if (skip.adId != null) {
-        void db.runAsync("UPDATE ad_segment SET user_verdict = 'not_ad' WHERE id = ?", skip.adId);
+      if (adId != null) {
+        void (async () => {
+          const ep = await getEpisode(db, rulesId);
+          if (ep) {
+            await unmarkAdSegment(db, ep, skip.start, skip.end);
+          } else {
+            await db.runAsync("UPDATE ad_segment SET user_verdict = 'not_ad' WHERE id = ?", adId);
+          }
+        })();
       }
     },
   });
+}
+
+/** Saves the current playback position and flushes pending stats before backgrounding. */
+export async function flushPlayerOnBackground(db: SQLiteDatabase) {
+  if (lastState?.id && lastState.state !== 'ended' && lastState.positionMs > 0) {
+    lastSavedMs = lastState.positionMs;
+    await savePosition(db, Number(lastState.id), lastState.positionMs / 1000);
+  }
+  await flushStats(db, true);
 }
 
 /**
@@ -409,9 +438,18 @@ function applyRules(db: SQLiteDatabase, state: PlayerState) {
  * pause, applies skip rules, and handles episodes finishing. Returns an unsubscribe function.
  */
 export function startPlayerSync(db: SQLiteDatabase): () => void {
+  PlayerCore?.setPlayerSyncActive?.(true);
   const unsubscribe = engine.subscribe((event) => {
     if (event.type === 'ended') {
       void onEnded(db, event.id);
+      return;
+    }
+    if (event.type === 'error') {
+      skipNotice.set({
+        id: Date.now(),
+        label: 'Couldn’t play this episode. Check your connection or download it.',
+        undo: null,
+      });
       return;
     }
     if (event.type === 'headset') {
@@ -430,14 +468,40 @@ export function startPlayerSync(db: SQLiteDatabase): () => void {
     const state = event.state;
     lastState = state;
     if (!state.id || state.state === 'ended') return;
-    // Started from the car or the notification: show it as the episode in the player.
+    // Started from the car or the notification: show it as the episode in the player, save any
+    // previous episode's progress, and apply per-show options, skip rules, chapters and transcript.
     if (prev?.id !== state.id) {
-      void getSettings(db).then((s) =>
-        s.nowPlaying === Number(state.id)
-          ? undefined
-          : setSetting(db, 'nowPlaying', Number(state.id)),
-      );
-      if (rules?.id !== Number(state.id)) void refreshRules(db, Number(state.id));
+      endedFor = null;
+      heard.clear();
+      const targetId = state.id;
+      const prevSnapshot = prev;
+      void (async () => {
+        if (prevSnapshot?.id && prevSnapshot.state !== 'ended') {
+          await savePosition(db, Number(prevSnapshot.id), prevSnapshot.positionMs / 1000);
+          await keepInQueue(db, Number(prevSnapshot.id), prevSnapshot.positionMs / 1000);
+        }
+        const s = await getSettings(db);
+        if (s.nowPlaying !== Number(targetId)) {
+          await setSetting(db, 'nowPlaying', Number(targetId));
+        }
+        const ep = await getEpisode(db, Number(targetId));
+        if (!ep || lastState?.id !== targetId) return;
+        const opts = await optionsFor(db, ep.podcast_id);
+        if (lastState?.id !== targetId) return;
+        await Promise.all([
+          engine.setSpeed(opts.speed),
+          engine.setTrimSilence(opts.trimSilence),
+          engine.setVolumeBoost(opts.volumeBoost),
+          dequeue(db, ep.id),
+          refreshRules(db, ep.id),
+        ]);
+        void ensureChapters(db, ep.id).then(() => {
+          if (lastState?.id === targetId) void refreshRules(db, ep.id);
+        });
+        void ensureTranscript(db, ep.id).then((cues) =>
+          cues && lastState?.id === targetId ? refreshRules(db, ep.id) : undefined,
+        );
+      })();
     }
     applyRules(db, state);
     trackState(state);
@@ -457,6 +521,7 @@ export function startPlayerSync(db: SQLiteDatabase): () => void {
     }
   });
   void (async () => {
+    await applyPendingState(db);
     await applyPlayerSettings(db);
     // Put the last episode back in the player (paused) after the app restarts.
     const settings = await getSettings(db);
@@ -468,6 +533,7 @@ export function startPlayerSync(db: SQLiteDatabase): () => void {
     }
   })();
   return () => {
+    PlayerCore?.setPlayerSyncActive?.(false);
     unsubscribe();
     changes.remove();
   };

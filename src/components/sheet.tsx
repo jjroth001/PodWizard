@@ -33,7 +33,7 @@ export type SheetOption = {
   onPress: () => void;
 };
 
-type Request =
+type Request = (
   | {
       kind: 'sheet';
       title?: string;
@@ -51,8 +51,10 @@ type Request =
       placeholder?: string;
       confirm?: string;
       onSubmit: (text: string) => void;
-    };
+    }
+) & { id: number };
 
+let nextId = 1;
 let current: Request | null = null;
 const listeners = new Set<() => void>();
 const set = (r: Request | null) => {
@@ -60,14 +62,14 @@ const set = (r: Request | null) => {
   listeners.forEach((l) => l());
 };
 
-export const showSheet = (r: Omit<Extract<Request, { kind: 'sheet' }>, 'kind'>) =>
-  set({ kind: 'sheet', ...r });
+export const showSheet = (r: Omit<Extract<Request, { kind: 'sheet' }>, 'kind' | 'id'>) =>
+  set({ kind: 'sheet', id: nextId++, ...r });
 /** A sheet with your own content (e.g. the speed slider). */
-export const showCustomSheet = (r: Omit<Extract<Request, { kind: 'custom' }>, 'kind'>) =>
-  set({ kind: 'custom', ...r });
+export const showCustomSheet = (r: Omit<Extract<Request, { kind: 'custom' }>, 'kind' | 'id'>) =>
+  set({ kind: 'custom', id: nextId++, ...r });
 export const closeSheet = () => set(null);
-export const showPrompt = (r: Omit<Extract<Request, { kind: 'prompt' }>, 'kind'>) =>
-  set({ kind: 'prompt', ...r });
+export const showPrompt = (r: Omit<Extract<Request, { kind: 'prompt' }>, 'kind' | 'id'>) =>
+  set({ kind: 'prompt', id: nextId++, ...r });
 const close = () => set(null);
 
 function useRequest() {
@@ -88,33 +90,35 @@ function PromptBody({ request }: { request: Extract<Request, { kind: 'prompt' }>
     request.onSubmit(text.trim());
   };
   return (
-    <View style={styles.promptBody}>
-      <TextInput
-        value={text}
-        onChangeText={setText}
-        autoFocus
-        placeholder={request.placeholder}
-        placeholderTextColor={theme.textSecondary}
-        onSubmitEditing={submit}
-        returnKeyType="done"
-        style={[styles.input, { color: theme.text, backgroundColor: theme.element }]}
-      />
-      <View style={styles.promptButtons}>
-        <Pressable onPress={close} accessibilityRole="button" style={styles.textButton}>
-          <Txt variant="bodyBold" secondary>
-            Cancel
-          </Txt>
-        </Pressable>
-        <Pressable
-          onPress={submit}
-          accessibilityRole="button"
-          style={[styles.confirm, { backgroundColor: theme.accent }]}>
-          <Txt variant="bodyBold" color={theme.onAccent}>
-            {request.confirm ?? 'Save'}
-          </Txt>
-        </Pressable>
+    <ScrollView style={styles.list} bounces={false} keyboardShouldPersistTaps="handled">
+      <View style={styles.promptBody}>
+        <TextInput
+          value={text}
+          onChangeText={setText}
+          autoFocus
+          placeholder={request.placeholder}
+          placeholderTextColor={theme.textSecondary}
+          onSubmitEditing={submit}
+          returnKeyType="done"
+          style={[styles.input, { color: theme.text, backgroundColor: theme.element }]}
+        />
+        <View style={styles.promptButtons}>
+          <Pressable onPress={close} accessibilityRole="button" style={styles.textButton}>
+            <Txt variant="bodyBold" secondary>
+              Cancel
+            </Txt>
+          </Pressable>
+          <Pressable
+            onPress={submit}
+            accessibilityRole="button"
+            style={[styles.confirm, { backgroundColor: theme.accent }]}>
+            <Txt variant="bodyBold" color={theme.onAccent}>
+              {request.confirm ?? 'Save'}
+            </Txt>
+          </Pressable>
+        </View>
       </View>
-    </View>
+    </ScrollView>
   );
 }
 
@@ -127,21 +131,37 @@ export function SheetHost() {
   const insets = useSafeAreaInsets();
   const request = useRequest();
   const panel = theme.dark ? (theme.name === 'midnight' ? '#121212' : '#22305A') : '#FFFFFF';
-  // What's on screen: the open request, kept while the sheet slides away after closing.
+  // What's on screen: the open request, kept while the sheet slides away after closing or swapping.
   const [shown, setShown] = useState<Request | null>(null);
   const [progress] = useState(() => new Animated.Value(0));
 
-  if (request && request !== shown) setShown(request);
-
   useEffect(() => {
-    if (request) {
-      Animated.timing(progress, { toValue: 1, duration: 240, useNativeDriver: true }).start();
-    } else {
-      Animated.timing(progress, { toValue: 0, duration: 180, useNativeDriver: true }).start(
-        ({ finished }) => finished && setShown(null),
-      );
+    if (!request && !shown) return;
+    let live = true;
+    let anim: Animated.CompositeAnimation | null = null;
+    if (request && !shown) {
+      Promise.resolve().then(() => {
+        if (live) setShown(request);
+      });
+    } else if (request && shown && request.id === shown.id) {
+      anim = Animated.timing(progress, { toValue: 1, duration: 240, useNativeDriver: true });
+      anim.start();
+    } else if (request && shown && request.id !== shown.id) {
+      anim = Animated.timing(progress, { toValue: 0, duration: 140, useNativeDriver: true });
+      anim.start(({ finished }) => {
+        if (finished) setShown(request);
+      });
+    } else if (!request && shown) {
+      anim = Animated.timing(progress, { toValue: 0, duration: 180, useNativeDriver: true });
+      anim.start(({ finished }) => {
+        if (finished) setShown(null);
+      });
     }
-  }, [request, progress]);
+    return () => {
+      live = false;
+      anim?.stop();
+    };
+  }, [request, shown, progress]);
 
   // The back button closes the sheet instead of leaving the screen.
   useEffect(() => {
@@ -160,7 +180,7 @@ export function SheetHost() {
     <KeyboardAvoidingView
       behavior="padding"
       style={styles.fill}
-      pointerEvents={request ? 'auto' : 'none'}>
+      pointerEvents={request && shown.id === request.id ? 'auto' : 'none'}>
       <Animated.View style={[StyleSheet.absoluteFill, styles.scrim, { opacity: progress }]}>
         <Pressable style={StyleSheet.absoluteFill} onPress={close} accessibilityLabel="Close" />
       </Animated.View>
@@ -187,7 +207,7 @@ export function SheetHost() {
         {shown.kind === 'custom' ? (
           shown.content
         ) : shown.kind === 'prompt' ? (
-          <PromptBody request={shown} />
+          <PromptBody key={shown.id} request={shown} />
         ) : (
           <ScrollView style={styles.list} bounces={false} keyboardShouldPersistTaps="handled">
             {shown.options.map((o, i) => (

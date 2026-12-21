@@ -85,10 +85,22 @@ function ModelRow({ model, selected }: { model: SpeechModel; selected: boolean }
           onPress={() =>
             Alert.alert(`Delete ${model.label}?`, 'Transcripts already made are kept.', [
               { text: 'Cancel', style: 'cancel' },
-              { text: 'Delete', style: 'destructive', onPress: () => deleteModel(model.id) },
+              {
+                text: 'Delete',
+                style: 'destructive',
+                onPress: () => {
+                  deleteModel(model.id);
+                  if (selected) {
+                    const next =
+                      SPEECH_MODELS.find((other) => other.id !== model.id && !!modelUri(other.id))
+                        ?.id ?? null;
+                    void setSetting('speechModel', next);
+                  }
+                },
+              },
             ])
           }
-          hitSlop={10}
+          style={styles.deleteButton}
           accessibilityRole="button"
           accessibilityLabel={`Delete ${model.label} model`}>
           <Icon name="trash" size={20} color={theme.textSecondary} />
@@ -136,4 +148,10 @@ const styles = StyleSheet.create({
   },
   dot: { width: 10, height: 10, borderRadius: 5 },
   text: { flex: 1, gap: 2 },
+  deleteButton: {
+    minWidth: 44,
+    minHeight: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
 });

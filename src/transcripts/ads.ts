@@ -72,7 +72,7 @@ export function scoreSentence(text: string, custom: RegExp[] = []): number {
 
 /** Words that look like a brand but aren't one. */
 const NOT_BRANDS = new Set(
-  'the this that our my your their friends folks people over www http https show podcast episode video app'.split(
+  'the this that our my your their friends folks people over www http https show podcast episode video app listeners listener members member patrons supporters subscribers viewers readers today todays everyone nobody someone google apple youtube spotify instagram facebook twitter tiktok reddit patreon substack wikipedia amazon discord github'.split(
     ' ',
   ),
 );
@@ -95,13 +95,18 @@ export function brandsIn(text: string): string[] {
   return [...found].filter((b) => !NOT_BRANDS.has(b));
 }
 
-/** "brewless" also matches "Brewless", "brew less" and "Brew-Less". */
+/** "blue apron" also matches "Blue Apron", "Blue-Apron" and "blueapron". */
 function brandPattern(brand: string): RegExp {
-  const letters = brand.replace(/[^a-z0-9]/g, '').split('');
-  // Short brands ("GCU") must match the whole word exactly.
-  if (letters.length <= 3) return new RegExp(`\\b${letters.join('')}(?:'?s)?\\b`, 'i');
+  const parts = brand
+    .trim()
+    .toLowerCase()
+    .split(/[\s-]+/)
+    .map((p) => p.replace(/[^a-z0-9]/g, ''))
+    .filter(Boolean);
+  if (parts.length === 0) return /(?!)/;
   // A possessive or plural still counts ("Brewless's"), a longer word doesn't ("Lume" ≠ "lumen").
-  return new RegExp(`\\b${letters.join('[\\s-]?')}(?:'?s)?\\b`, 'i');
+  if (parts.length > 1) return new RegExp(`\\b${parts.join('[\\s-]?')}(?:'?s)?\\b`, 'i');
+  return new RegExp(`\\b${parts[0]}(?:'?s)?\\b`, 'i');
 }
 
 /**

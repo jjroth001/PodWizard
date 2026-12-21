@@ -35,6 +35,7 @@ internal object Artwork {
   private const val STALE_PART_MS = 3_600_000L
   private val known = ConcurrentHashMap<String, String>()
   private val keys = ConcurrentHashMap<String, String>()
+  private val keyLocks = ConcurrentHashMap<String, Any>()
 
   /**
    * Covers are named with a secret only this install knows, so another app can't work out a
@@ -107,33 +108,47 @@ internal object Artwork {
       rememberColorOf(context, key, saved)
       return saved
     }
-    val url = known[key] ?: throw FileNotFoundException()
-    val connection = openFollowingRedirects(url)
-    val bytes =
-      try {
-        if (connection.responseCode !in 200..299) throw FileNotFoundException()
-        connection.inputStream.use { it.readBytes() }
-      } finally {
-        connection.disconnect()
-      }
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-    var sample = 1
-    while (bounds.outWidth / (sample * 2) >= MAX_SIDE && bounds.outHeight / (sample * 2) >= MAX_SIDE) sample *= 2
-    val bitmap =
-      BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
-        ?: throw FileNotFoundException()
-    val dir = (if (key in kept(context)) keptDir(context) else cacheDir(context)).apply { mkdirs() }
-    val saved = File(dir, "$key.jpg")
-    val part = File(saved.path + ".part")
+    val lock = keyLocks.getOrPut(key) { Any() }
     try {
-      part.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 88, it) }
-      rememberColor(context, key, bitmap)
+      synchronized(lock) {
+        savedFile(context, key)?.let { saved ->
+          rememberColorOf(context, key, saved)
+          return saved
+        }
+        val url = known[key] ?: throw FileNotFoundException()
+        val connection = openFollowingRedirects(url)
+        val bytes =
+          try {
+            if (connection.responseCode !in 200..299) throw FileNotFoundException()
+            connection.inputStream.use { readBytesCapped(it) }
+          } finally {
+            connection.disconnect()
+          }
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        var sample = 1
+        while (bounds.outWidth / (sample * 2) >= MAX_SIDE && bounds.outHeight / (sample * 2) >= MAX_SIDE) sample *= 2
+        val bitmap =
+          BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+            ?: throw FileNotFoundException()
+        val dir = (if (key in kept(context)) keptDir(context) else cacheDir(context)).apply { mkdirs() }
+        val saved = File(dir, "$key.jpg")
+        val part = File(saved.path + ".part")
+        try {
+          part.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 88, it) }
+          rememberColor(context, key, bitmap)
+        } finally {
+          bitmap.recycle()
+        }
+        if (!part.renameTo(saved)) {
+          part.delete()
+          throw FileNotFoundException()
+        }
+        return saved
+      }
     } finally {
-      bitmap.recycle()
+      keyLocks.remove(key, lock)
     }
-    if (!part.renameTo(saved)) throw FileNotFoundException()
-    return saved
   }
 
   /**
@@ -159,15 +174,21 @@ internal object Artwork {
       val cached = File(cacheDir, "$key.jpg")
       if (cached.length() > 0) cached.renameTo(File(keptDir, "$key.jpg"))
     }
+    val now = System.currentTimeMillis()
     keptDir.listFiles()?.forEach { file ->
       if (!file.name.endsWith(".jpg")) {
         // A cover being written right now; one left behind by a crash is cleared after a while.
-        if (System.currentTimeMillis() - file.lastModified() > STALE_PART_MS) file.delete()
+        if (now - file.lastModified() > STALE_PART_MS) file.delete()
       } else if (file.name.removeSuffix(".jpg") !in wanted) {
         if (!file.renameTo(File(cacheDir, file.name))) file.delete()
       } else {
         // Covers saved before colours were kept get theirs here.
         rememberColorOf(context, file.name.removeSuffix(".jpg"), file)
+      }
+    }
+    cacheDir.listFiles()?.forEach { file ->
+      if (!file.name.endsWith(".jpg") && now - file.lastModified() > STALE_PART_MS) {
+        file.delete()
       }
     }
 

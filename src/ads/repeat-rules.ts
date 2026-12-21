@@ -1,7 +1,7 @@
 /** How repeated-audio findings become ads (kept apart from the player, so it's easy to test). */
 
 /** Within this many seconds of an episode's start or end, a same-show repeat is likely its theme. */
-const EDGE_S = 12;
+const EDGE_S = 30;
 
 export type AdSpan = { start: number; end: number; confidence: number };
 
@@ -14,7 +14,9 @@ export function repeatConfidence(
   if (otherShow) return 0.9;
   const atStart = span.start < EDGE_S;
   const atEnd = durationS != null && span.end > durationS - EDGE_S;
-  return atStart || atEnd ? 0.5 : 0.85;
+  if (atStart || atEnd) return 0.5;
+  if (durationS == null && span.start > 600) return 0.75;
+  return 0.85;
 }
 
 /** Joins overlapping or touching spans (2 s apart or less), keeping the higher confidence. */

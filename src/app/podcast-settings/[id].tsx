@@ -1,21 +1,24 @@
 import { useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
-import { Children, Fragment, type ReactNode } from 'react';
+import { Children, Fragment, useState, type ReactNode } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
 
-import { Card } from '@/components/controls';
-import { PickerRow, RowDivider } from '@/components/picker-row';
+import { Button, Card } from '@/components/controls';
+import { NavRow, PickerRow, RowDivider } from '@/components/picker-row';
+import { showCustomSheet } from '@/components/sheet';
+import { SpeedSlider } from '@/components/speed-slider';
 import { SubScreen } from '@/components/sub-screen';
 import { useTabBarSpace } from '@/components/tab-bar';
 import { Txt } from '@/components/text';
 import {
+  getEpisode,
   getPodcast,
   getPodcastSettings,
   setPodcastSetting,
   type PodcastSettings,
 } from '@/db/library';
 import { ARCHIVE_INACTIVE_OPTIONS, ARCHIVE_PLAYED_OPTIONS, runAutoArchive } from '@/db/archive';
-import { DEFAULT_SETTINGS } from '@/db/settings';
+import { DEFAULT_SETTINGS, getSettings } from '@/db/settings';
 import { useDbQuery } from '@/db/use-db-query';
 import { useSetSetting, useSettings } from '@/db/use-settings';
 import { runAutoDownloads, setPodcastAutoDownload } from '@/downloads/auto-download';
@@ -68,6 +71,48 @@ function Group({ title, children }: { title: string; children: ReactNode }) {
 
 const SECONDS = [0, 10, 15, 30, 45, 60, 90, 120];
 
+function PodcastSpeedSheet({
+  podcastId,
+  initial,
+  globalSpeed,
+  max,
+}: {
+  podcastId: number;
+  initial: number | null;
+  globalSpeed: number;
+  max: number;
+}) {
+  const db = useSQLiteContext();
+  const [override, setOverride] = useState<number | null>(initial);
+
+  const apply = (next: number | null) => {
+    setOverride(next);
+    void (async () => {
+      await setPodcastSetting(db, podcastId, 'speed', next);
+      const latest = await getSettings(db);
+      if (latest.nowPlaying != null) {
+        const ep = await getEpisode(db, latest.nowPlaying);
+        if (ep?.podcast_id === podcastId) {
+          await engine.setSpeed(next ?? latest.speed);
+        }
+      }
+    })();
+  };
+
+  return (
+    <View>
+      <SpeedSlider value={override ?? globalSpeed} max={max} onChange={(v) => apply(v)} />
+      <Button
+        label={`Default (${speedLabel(globalSpeed)})`}
+        kind={override == null ? 'primary' : 'secondary'}
+        disabled={override == null}
+        onPress={() => apply(null)}
+        style={styles.defaultSpeedBtn}
+      />
+    </View>
+  );
+}
+
 /** Settings for one podcast. "Default" means the global setting applies. */
 export default function PodcastSettingsScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -87,6 +132,23 @@ export default function PodcastSettingsScreen() {
     async (value: PodcastSettings[K]) => {
       await setPodcastSetting(db, podcastId, key, value);
       if (key === 'notify' || key === 'auto_download_n') await writeBackgroundConfig(db);
+      if (key === 'trim_silence' || key === 'volume_boost') {
+        const latest = await getSettings(db);
+        if (latest.nowPlaying != null) {
+          const ep = await getEpisode(db, latest.nowPlaying);
+          if (ep?.podcast_id === podcastId) {
+            if (key === 'trim_silence') {
+              await engine.setTrimSilence(
+                ((value as string | null) ?? latest.trimSilence) as Parameters<
+                  typeof engine.setTrimSilence
+                >[0],
+              );
+            } else {
+              await engine.setVolumeBoost(value == null ? latest.volumeBoost : Boolean(value));
+            }
+          }
+        }
+      }
     };
   const def = (label: string) => `Default (${label})`;
   const basic = engine.kind === 'basic';
@@ -95,16 +157,23 @@ export default function PodcastSettingsScreen() {
     <SubScreen title={podcast?.title ?? 'Podcast settings'}>
       <ScrollView contentContainerStyle={{ paddingBottom: tabSpace + Spacing.two }}>
         <Group title="Playback">
-          <Setting
+          <NavRow
             label="Speed"
-            options={[
-              { value: null, label: def(speedLabel(global.speed)) },
-              ...[0.8, 1, 1.2, 1.5, 1.7, 2, 2.5, 3]
-                .filter((v) => !basic || v <= 2)
-                .map((v) => ({ value: v, label: speedLabel(v) })),
-            ]}
-            value={own.speed}
-            onChange={set('speed')}
+            value={own.speed == null ? def(speedLabel(global.speed)) : speedLabel(own.speed)}
+            onPress={() =>
+              showCustomSheet({
+                title: 'Speed',
+                message: basic ? 'Up to 2× in Expo Go.' : undefined,
+                content: (
+                  <PodcastSpeedSheet
+                    podcastId={podcastId}
+                    initial={own.speed}
+                    globalSpeed={global.speed}
+                    max={basic ? 2 : 3}
+                  />
+                ),
+              })
+            }
           />
           {!basic && (
             <Setting
@@ -173,7 +242,7 @@ export default function PodcastSettingsScreen() {
               label="Auto-download"
               hint={
                 own.auto_download_n
-                  ? `New episodes, keeping the latest ${global.autoDownloadLimit}. Change the limit in Settings → Auto-download.`
+                  ? `New episodes, keeping the latest ${global.autoDownloadLimit}. Change the limit in Settings → Downloads & storage → Auto-download.`
                   : 'Download new episodes as they come out'
               }
               options={[
@@ -267,4 +336,5 @@ const styles = StyleSheet.create({
   group: { marginHorizontal: Spacing.three, marginBottom: Spacing.four },
   groupTitle: { marginLeft: Spacing.two, marginBottom: Spacing.two },
   card: { paddingVertical: Spacing.one, overflow: 'hidden' },
+  defaultSpeedBtn: { marginHorizontal: Spacing.four, marginBottom: Spacing.two },
 });

@@ -31,22 +31,24 @@ export default function PlaylistEditScreen() {
   const db = useSQLiteContext();
   const theme = useTheme();
   const tabSpace = useTabBarSpace();
-  const [draft, setDraft] = useState<{ name: string; rules: SmartRules } | null>(
-    editingId == null ? { name: '', rules: DEFAULT_RULES } : null,
-  );
+  const [edited, setEdited] = useState<{ name: string; rules: SmartRules } | null>(null);
   const [choosing, setChoosing] = useState(false);
 
-  // Load the playlist being edited once.
-  useDbQuery(
-    [],
-    async (d) => {
-      if (editingId == null || draft) return null;
-      const p = await getPlaylist(d, editingId);
-      if (p) setDraft({ name: p.name, rules: parseRules(p.rules_json) });
-      return null;
-    },
+  // Load the playlist being edited.
+  const playlistQuery = useDbQuery(
+    ['playlist'],
+    async (d) => (editingId == null ? null : getPlaylist(d, editingId)),
     [editingId],
   );
+  const playlist = playlistQuery.data;
+  const draft =
+    edited ??
+    (editingId == null
+      ? { name: '', rules: DEFAULT_RULES }
+      : playlist
+        ? { name: playlist.name, rules: parseRules(playlist.rules_json) }
+        : null);
+
   const podcasts = useDbQuery(['podcast'], (d) => listLibrary(d, 'title')).data ?? [];
   const count = useDbQuery(
     ['episode', 'episode_state', 'podcast'],
@@ -66,6 +68,15 @@ export default function PlaylistEditScreen() {
     [JSON.stringify(draft?.rules)],
   ).data;
 
+  if (editingId != null && playlistQuery.status === 'success' && !playlist) {
+    return (
+      <SubScreen title="Smart playlist">
+        <Txt secondary style={styles.empty}>
+          This playlist could not be found.
+        </Txt>
+      </SubScreen>
+    );
+  }
   if (!draft) return <SubScreen title="Smart playlist">{null}</SubScreen>;
   const toggle = (value: boolean, onChange: (v: boolean) => void) => (
     <Switch
@@ -76,7 +87,7 @@ export default function PlaylistEditScreen() {
     />
   );
   const r = draft.rules;
-  const set = (patch: Partial<SmartRules>) => setDraft({ ...draft, rules: { ...r, ...patch } });
+  const set = (patch: Partial<SmartRules>) => setEdited({ ...draft, rules: { ...r, ...patch } });
   const chosen = new Set(r.podcasts === 'all' ? [] : r.podcasts);
 
   const save = async () => {
@@ -97,7 +108,7 @@ export default function PlaylistEditScreen() {
         keyboardShouldPersistTaps="handled">
         <TextInput
           value={draft.name}
-          onChangeText={(name) => setDraft({ ...draft, name })}
+          onChangeText={(name) => setEdited({ ...draft, name })}
           placeholder="Playlist name"
           placeholderTextColor={theme.textSecondary}
           style={[styles.name, { color: theme.text, backgroundColor: theme.element }]}
@@ -125,6 +136,7 @@ export default function PlaylistEditScreen() {
             <Pressable
               onPress={() => setChoosing(true)}
               accessibilityRole="button"
+              hitSlop={10}
               style={styles.chooseLink}>
               <Txt variant="smallBold" color={theme.accent}>
                 Change which podcasts
@@ -269,7 +281,13 @@ const styles = StyleSheet.create({
     fontSize: 17,
   },
   card: { marginHorizontal: Spacing.three, paddingVertical: Spacing.one, overflow: 'hidden' },
-  chooseLink: { paddingHorizontal: Spacing.three, paddingBottom: Spacing.two },
+  chooseLink: {
+    paddingHorizontal: Spacing.three,
+    paddingBottom: Spacing.two,
+    minHeight: 44,
+    justifyContent: 'center',
+  },
+  empty: { marginHorizontal: Spacing.four, marginTop: Spacing.three },
   podcastList: { paddingHorizontal: Spacing.three, paddingBottom: Spacing.two },
   podcastRow: {
     flexDirection: 'row',

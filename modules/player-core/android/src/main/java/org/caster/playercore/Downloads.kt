@@ -88,6 +88,7 @@ internal object Downloads {
           "url" to url,
           "ext" to ext,
           "title" to title,
+          "feedUrl" to url,
           // Sealed: WorkManager keeps job data in its own database.
           "auth" to authorization?.let { SecretBox.encrypt(it) },
         )
@@ -103,11 +104,26 @@ internal object Downloads {
       .addTag(TAG)
       .addTag("key:$key")
       .build()
-    WorkManager.getInstance(context).enqueueUniqueWork(workName(key), ExistingWorkPolicy.KEEP, request)
+    val policy = if (!wifiOnly && !chargingOnly) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP
+    WorkManager.getInstance(context).enqueueUniqueWork(workName(key), policy, request)
   }
 
   fun cancel(context: Context, key: String) {
     WorkManager.getInstance(context).cancelUniqueWork(workName(key))
+    val h = hash(key)
+    val files = dir(context).listFiles() ?: return
+    files.filter { it.name.startsWith("$h.") && it.name.endsWith(".part") }.forEach { it.delete() }
+    val hasFinishedMedia = files.any {
+      it.name.startsWith("$h.") &&
+        !it.name.endsWith(".part") &&
+        !it.name.endsWith(".json") &&
+        !it.name.endsWith(".etag")
+    }
+    if (!hasFinishedMedia) {
+      File(dir(context), "$h.json").delete()
+      File(dir(context), "$h.etag").delete()
+      files.filter { it.name.startsWith("$h.") && it.name.endsWith(".etag") }.forEach { it.delete() }
+    }
   }
 
   /** Removes a download (finished or partial) and its sidecar. */
@@ -166,25 +182,52 @@ class DownloadWorker(context: Context, params: WorkerParameters) : Worker(contex
     val url = inputData.getString("url") ?: return Result.failure()
     val ext = inputData.getString("ext") ?: "mp3"
     val title = inputData.getString("title") ?: "Episode"
-    inputData.getString("auth")?.let { SecretBox.decrypt(it) }?.let { auth ->
-      runCatching { java.net.URL(url).host }.getOrNull()?.let { HostAuth.put(it, auth) }
-    }
+    val auth = inputData.getString("auth")?.let { SecretBox.decrypt(it) }
+    val scopedAuthUrl = inputData.getString("feedUrl") ?: url
     val target = Downloads.file(applicationContext, key, ext)
     if (target.exists()) return Result.success(done(target))
     val part = File(target.path + ".part")
+    val etagFile = File(target.path + ".etag")
     // Long downloads run as a foreground service so Android doesn't stop them after 10 minutes.
     runCatching { setForegroundAsync(foregroundInfo(title, 0)).get() }
 
     return try {
       val resumeFrom = if (part.exists()) part.length() else 0L
-      val headers = if (resumeFrom > 0) mapOf("Range" to "bytes=$resumeFrom-") else emptyMap()
-      val connection = openFollowingRedirects(url, headers)
+      val validator = if (resumeFrom > 0 && etagFile.exists()) etagFile.readText().trim().ifEmpty { null } else null
+      val headers =
+        if (resumeFrom > 0) {
+          buildMap {
+            put("Range", "bytes=$resumeFrom-")
+            validator?.let { put("If-Range", it) }
+          }
+        } else {
+          emptyMap()
+        }
+      val connection = openFollowingRedirects(
+        url = url,
+        headers = headers,
+        scopedAuthUrl = scopedAuthUrl,
+        scopedAuth = auth,
+      )
+      var stopped = false
       try {
         val code = connection.responseCode
-        if (code == 416) part.delete() // the partial file is stale; start over next attempt
+        if (code == 416) {
+          part.delete() // the partial file is stale; start over next attempt
+          etagFile.delete()
+        }
         if (code !in 200..299) throw IOException("HTTP $code")
         val append = code == 206 && resumeFrom > 0
-        if (!append) part.delete()
+        if (!append) {
+          part.delete()
+          etagFile.delete()
+        }
+        val newValidator =
+          connection.getHeaderField("ETag")?.trim()?.ifEmpty { null }
+            ?: connection.getHeaderField("Last-Modified")?.trim()?.ifEmpty { null }
+        if (newValidator != null && (!append || !etagFile.exists())) {
+          etagFile.writeText(newValidator)
+        }
         val total = connection.contentLengthLong.let { if (it > 0) it + (if (append) resumeFrom else 0) else -1 }
         var written = if (append) resumeFrom else 0L
         var lastPercent = -1
@@ -193,7 +236,10 @@ class DownloadWorker(context: Context, params: WorkerParameters) : Worker(contex
           FileOutputStream(part, append).use { output ->
             val buffer = ByteArray(64 * 1024)
             while (true) {
-              if (isStopped) return Result.failure()
+              if (isStopped) {
+                stopped = true
+                break
+              }
               val n = input.read(buffer)
               if (n < 0) break
               output.write(buffer, 0, n)
@@ -216,7 +262,15 @@ class DownloadWorker(context: Context, params: WorkerParameters) : Worker(contex
       } finally {
         connection.disconnect()
       }
+      if (stopped) {
+        if (part.length() == 0L) {
+          part.delete()
+          etagFile.delete()
+        }
+        return Result.failure()
+      }
       if (!part.renameTo(target)) throw IOException("Couldn't save the file")
+      etagFile.delete()
       // An episode (not a speech model) to transcribe and fingerprint, even with the app closed.
       if (!key.startsWith("model:")) BackgroundTranscribe.afterDownload(applicationContext)
       Result.success(done(target))

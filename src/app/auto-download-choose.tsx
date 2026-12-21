@@ -1,5 +1,6 @@
 import { useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
+import { useRef } from 'react';
 import { FlatList, Pressable, StyleSheet, View } from 'react-native';
 
 import { Artwork } from '@/components/artwork';
@@ -8,7 +9,7 @@ import { Icon } from '@/components/icons/icon';
 import { SubScreen } from '@/components/sub-screen';
 import { useTabBarSpace } from '@/components/tab-bar';
 import { Txt } from '@/components/text';
-import { DEFAULT_SETTINGS } from '@/db/settings';
+import { DEFAULT_SETTINGS, getSettings } from '@/db/settings';
 import { useDbQuery } from '@/db/use-db-query';
 import { useSetSetting, useSettings } from '@/db/use-settings';
 import { runAutoDownloads, setPodcastAutoDownload } from '@/downloads/auto-download';
@@ -58,17 +59,24 @@ export default function AutoDownloadChooseScreen() {
     await runAutoDownloads(db);
   };
 
-  const choose = async (ids: number[], on: boolean) => {
-    if (playlists) {
-      const current = new Set(settings.autoDownloadPlaylists);
-      ids.forEach((id) => (on ? current.add(id) : current.delete(id)));
-      await setSetting('autoDownloadPlaylists', [...current]);
-    } else {
-      for (const id of ids) await setPodcastAutoDownload(db, id, on);
-      // Choosing a podcast means you want its new episodes.
-      if (on && !settings.autoDownloadNew) await setSetting('autoDownloadNew', true);
-    }
-    await apply();
+  const writeQueue = useRef(Promise.resolve());
+
+  const choose = (ids: number[], on: boolean) => {
+    writeQueue.current = writeQueue.current
+      .then(async () => {
+        const latest = await getSettings(db);
+        if (playlists) {
+          const current = new Set(latest.autoDownloadPlaylists);
+          ids.forEach((id) => (on ? current.add(id) : current.delete(id)));
+          await setSetting('autoDownloadPlaylists', [...current]);
+        } else {
+          for (const id of ids) await setPodcastAutoDownload(db, id, on);
+          // Choosing a podcast means you want its new episodes.
+          if (on && !latest.autoDownloadNew) await setSetting('autoDownloadNew', true);
+        }
+        await apply();
+      })
+      .catch(() => {});
   };
 
   return (

@@ -62,7 +62,9 @@ object PlayerCore {
   private var chain: TrimSilenceChain? = null
   private var enhancer: LoudnessEnhancer? = null
   private val handler = Handler(Looper.getMainLooper())
+  private val pendingLock = Any()
 
+  @Volatile var syncActive = false
   var listener: PlayerCoreListener? = null
   var session: MediaSession? = null
     set(value) {
@@ -119,11 +121,17 @@ object PlayerCore {
         .setAllowCrossProtocolRedirects(true)
         .setConnectTimeoutMs(15_000)
         .setReadTimeoutMs(20_000)
-    // Private feeds: add the sign-in for hosts the app has one for.
+    // Private feeds: add the sign-in for hosts the app has one for, following redirects safely.
     val signedIn =
       ResolvingDataSource.Factory(http) { spec ->
-        HostAuth.forUrl(spec.uri.toString())?.let { spec.withAdditionalHeaders(mapOf("Authorization" to it)) }
-          ?: spec
+        val url = spec.uri.toString()
+        if (spec.uri.scheme.equals("https", ignoreCase = true) && HostAuth.forUrl(url) != null) {
+          val (resolvedUrl, auth) = resolveStreamingUrl(url)
+          val next = if (resolvedUrl != url) spec.buildUpon().setUri(Uri.parse(resolvedUrl)).build() else spec
+          if (auth != null) next.withAdditionalHeaders(mapOf("Authorization" to auth)) else next
+        } else {
+          spec
+        }
       }
     val player =
       ExoPlayer.Builder(appContext, renderers)
@@ -155,7 +163,10 @@ object PlayerCore {
     chain = trim
     applyTrim()
     attachEnhancer(player.audioSessionId)
-    return CasterPlayer(player).also { forwarding = it }
+    return CasterPlayer(player).also {
+      forwarding = it
+      VideoSurfaceView.rebind()
+    }
   }
 
   fun load(
@@ -250,6 +261,7 @@ object PlayerCore {
         }
         // Only fade while actually playing; a paused timer keeps counting down.
         player.volume = if (left < FADE_MS) (left.toFloat() / FADE_MS).coerceIn(0f, 1f) else 1f
+        if (!player.isPlaying) listener?.onStateChanged()
         handler.postDelayed(this, if (left < FADE_MS) 100L else 1_000L)
       }
     }
@@ -271,53 +283,63 @@ object PlayerCore {
    * app can save it to its library the next time it runs.
    */
   fun savePendingPosition(context: Context, ended: Boolean = false) {
-    if (listener != null) return
+    if (syncActive && listener != null) return
     val player = exo ?: return
     val id = player.currentMediaItem?.mediaId ?: return
-    context.getSharedPreferences(PENDING, Context.MODE_PRIVATE).edit()
-      .putString("pos:$id", "${player.currentPosition}|${System.currentTimeMillis()}|${if (ended) 1 else 0}")
-      .putString("nowPlaying", id)
-      .apply()
+    synchronized(pendingLock) {
+      context.getSharedPreferences(PENDING, Context.MODE_PRIVATE).edit()
+        .putString("pos:$id", "${player.currentPosition}|${System.currentTimeMillis()}|${if (ended) 1 else 0}")
+        .putString("nowPlaying", id)
+        .apply()
+    }
   }
 
   fun bookmarkFromOutside(context: Context) {
     val l = listener
-    if (l != null) {
+    if (syncActive && l != null) {
       l.onHeadsetAction("bookmark")
       return
     }
     val player = exo ?: return
     val id = player.currentMediaItem?.mediaId ?: return
-    val prefs = context.getSharedPreferences(PENDING, Context.MODE_PRIVATE)
-    val list = prefs.getString("bookmarks", "") ?: ""
-    prefs.edit().putString("bookmarks", "$list$id|${player.currentPosition}|${System.currentTimeMillis()};").apply()
+    synchronized(pendingLock) {
+      val prefs = context.getSharedPreferences(PENDING, Context.MODE_PRIVATE)
+      val list = prefs.getString("bookmarks", "") ?: ""
+      prefs.edit().putString("bookmarks", "$list$id|${player.currentPosition}|${System.currentTimeMillis()};").apply()
+    }
+  }
+
+  fun bookmarkFromOutsideApp() {
+    appContext?.let { bookmarkFromOutside(it) } ?: listener?.onHeadsetAction("bookmark")
   }
 
   /** Positions, finishes and bookmarks recorded while the app wasn't running; clears them. */
-  fun takePending(context: Context): Map<String, Any?> {
-    val prefs = context.getSharedPreferences(PENDING, Context.MODE_PRIVATE)
-    val positions = prefs.all.filterKeys { it.startsWith("pos:") }.mapNotNull { (key, value) ->
-      val parts = (value as? String)?.split('|') ?: return@mapNotNull null
-      if (parts.size < 3) return@mapNotNull null
-      mapOf(
-        "id" to key.removePrefix("pos:"),
-        "positionMs" to parts[0].toDouble(),
-        "at" to parts[1].toDouble(),
-        "ended" to (parts[2] == "1"),
-      )
+  fun takePending(context: Context): Map<String, Any?> =
+    synchronized(pendingLock) {
+      val prefs = context.getSharedPreferences(PENDING, Context.MODE_PRIVATE)
+      val positions = prefs.all.filterKeys { it.startsWith("pos:") }.mapNotNull { (key, value) ->
+        val parts = (value as? String)?.split('|') ?: return@mapNotNull null
+        if (parts.size < 3) return@mapNotNull null
+        mapOf(
+          "id" to key.removePrefix("pos:"),
+          "positionMs" to parts[0].toDouble(),
+          "at" to parts[1].toDouble(),
+          "ended" to (parts[2] == "1"),
+        )
+      }
+      val bookmarks = (prefs.getString("bookmarks", "") ?: "").split(';').filter { it.isNotBlank() }.mapNotNull { line ->
+        val parts = line.split('|')
+        if (parts.size < 3) null else mapOf("id" to parts[0], "positionMs" to parts[1].toDouble(), "at" to parts[2].toDouble())
+      }
+      val nowPlaying = prefs.getString("nowPlaying", null)
+      prefs.edit().clear().apply()
+      mapOf("positions" to positions, "bookmarks" to bookmarks, "nowPlaying" to nowPlaying)
     }
-    val bookmarks = (prefs.getString("bookmarks", "") ?: "").split(';').filter { it.isNotBlank() }.mapNotNull { line ->
-      val parts = line.split('|')
-      if (parts.size < 3) null else mapOf("id" to parts[0], "positionMs" to parts[1].toDouble(), "at" to parts[2].toDouble())
-    }
-    val nowPlaying = prefs.getString("nowPlaying", null)
-    prefs.edit().clear().apply()
-    return mapOf("positions" to positions, "bookmarks" to bookmarks, "nowPlaying" to nowPlaying)
-  }
 
   /** Called when the playback service goes away while nothing is playing. */
   fun release() {
     handler.removeCallbacksAndMessages(null)
+    ShakeToExtend.stop()
     sleepAt = 0L
     enhancer?.release()
     enhancer = null
@@ -351,6 +373,7 @@ object PlayerCore {
       "sleepRemainingMs" to
         if (sleepAt > 0) (sleepAt - SystemClock.elapsedRealtime()).coerceAtLeast(0).toDouble()
         else null,
+      "skippedSilenceMs" to (chain?.skippedSilenceMs ?: 0.0),
     )
   }
 
@@ -433,12 +456,15 @@ object PlayerCore {
       }
 
       override fun onIsPlayingChanged(isPlaying: Boolean) {
+        VideoScreen.refreshPip()
         // Paused from the car or a headset with the app closed: keep the place.
         if (!isPlaying) appContext?.let { savePendingPosition(it) }
       }
 
       override fun onPlayerError(error: PlaybackException) {
+        exo?.playWhenReady = false
         listener?.onError(exo?.currentMediaItem?.mediaId, error.errorCodeName, error.message ?: "")
+        listener?.onStateChanged()
       }
 
       override fun onAudioSessionIdChanged(audioSessionId: Int) {

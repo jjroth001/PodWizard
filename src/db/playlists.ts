@@ -176,15 +176,12 @@ export async function deletePlaylist(db: SQLiteDatabase, id: number) {
 }
 
 export async function addToPlaylist(db: SQLiteDatabase, playlistId: number, episodeId: number) {
-  const last = await db.getFirstAsync<{ hi: number | null }>(
-    'SELECT MAX(position) AS hi FROM playlist_item WHERE playlist_id = ?',
-    playlistId,
-  );
   await db.runAsync(
-    'INSERT OR IGNORE INTO playlist_item (playlist_id, episode_id, position) VALUES (?, ?, ?)',
+    `INSERT OR IGNORE INTO playlist_item (playlist_id, episode_id, position)
+     VALUES (?, ?, COALESCE((SELECT MAX(position) FROM playlist_item WHERE playlist_id = ?), 0) + 1)`,
     playlistId,
     episodeId,
-    (last?.hi ?? 0) + 1,
+    playlistId,
   );
 }
 

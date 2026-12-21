@@ -1,6 +1,6 @@
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
-import { Linking, Pressable, ScrollView, Share, StyleSheet, View } from 'react-native';
+import { Linking, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Artwork } from '@/components/artwork';
@@ -28,6 +28,7 @@ import { useDownloadLabel } from '@/downloads/progress';
 import { htmlToText } from '@/feeds/text';
 import { duration, releaseDate, timeLeft } from '@/lib/format';
 import { chooseManualPlaylist } from '@/lib/library-actions';
+import { shareEpisode } from '@/lib/share';
 import { playEpisode, togglePlay } from '@/player/controller';
 import { usePlayerState } from '@/player/use-player';
 import { useTheme } from '@/theme/theme-provider';
@@ -142,6 +143,25 @@ export default function EpisodeScreen() {
       title: episode.title,
       options: [
         {
+          label: 'Transcript',
+          icon: 'file-text',
+          onPress: () => router.push(`/transcript?episode=${episode.id}`),
+        },
+        {
+          label: 'Chapters',
+          icon: 'list',
+          onPress: () => router.push(`/chapters?episode=${episode.id}`),
+        },
+        ...(current
+          ? [
+              {
+                label: 'Make a clip',
+                icon: 'scissors' as const,
+                onPress: () => router.push('/clip'),
+              },
+            ]
+          : []),
+        {
           label: episode.played ? 'Mark as unplayed' : 'Mark as played',
           icon: episode.played ? 'arrow-counter-clockwise' : 'check-circle',
           onPress: () => void setPlayed(db, episode.id, !episode.played),
@@ -162,7 +182,7 @@ export default function EpisodeScreen() {
           icon: 'archive',
           onPress: () => void setArchived(db, episode.id, !episode.archived),
         },
-        { label: 'Share', icon: 'share-network', onPress: share },
+        { label: 'Share', icon: 'share-network', onPress: () => shareEpisode(episode) },
         {
           label: 'Go to podcast',
           icon: 'squares-four',
@@ -173,11 +193,6 @@ export default function EpisodeScreen() {
 
   const isWebLink = (url: string) => /^https?:\/\//i.test(url.trim());
 
-  const share = () => {
-    const url = episode.link ?? episode.enclosure_url;
-    void Share.share({ message: `${episode.title} (${episode.podcast_title})\n${url}` });
-  };
-
   return (
     <View style={styles.flex}>
       <Background />
@@ -187,7 +202,14 @@ export default function EpisodeScreen() {
           paddingBottom: tabSpace + Spacing.two,
         }}>
         <View style={styles.topBar}>
-          <IconButton icon="caret-down" label="Close" onPress={() => router.back()} />
+          <IconButton
+            icon="caret-down"
+            label="Close"
+            onPress={() => {
+              if (router.canGoBack()) router.back();
+              else router.replace('/');
+            }}
+          />
         </View>
         <View style={styles.head}>
           <Artwork
@@ -199,7 +221,8 @@ export default function EpisodeScreen() {
           <View style={styles.headText}>
             <Pressable
               onPress={() => router.replace(`/podcast/${episode.podcast_id}`)}
-              accessibilityRole="link">
+              accessibilityRole="link"
+              hitSlop={10}>
               <Txt variant="meta" color={theme.accent} numberOfLines={1}>
                 {episode.podcast_title}
               </Txt>
@@ -324,5 +347,10 @@ const styles = StyleSheet.create({
   bookmarks: { marginTop: Spacing.four },
   bookmarksTitle: { marginHorizontal: Spacing.four, marginBottom: Spacing.two },
   notes: { marginHorizontal: Spacing.four, marginTop: Spacing.four, lineHeight: 24 },
-  link: { marginHorizontal: Spacing.four, marginTop: Spacing.three },
+  link: {
+    marginHorizontal: Spacing.four,
+    marginTop: Spacing.three,
+    minHeight: 44,
+    justifyContent: 'center',
+  },
 });

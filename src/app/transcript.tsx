@@ -1,7 +1,7 @@
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { FlatList, Pressable, Share, StyleSheet, TextInput, View } from 'react-native';
+import { Alert, FlatList, Pressable, Share, StyleSheet, TextInput, View } from 'react-native';
 
 import { Button, IconButton } from '@/components/controls';
 import { Icon } from '@/components/icons/icon';
@@ -60,6 +60,7 @@ export default function TranscriptScreen() {
     if (q.length < 2) return [];
     return cues.flatMap((c, i) => (c.text.toLowerCase().includes(q) ? [i] : []));
   }, [cues, query]);
+  const matchSet = useMemo(() => new Set(matches), [matches]);
 
   useEffect(() => {
     if (follow && current >= 0 && !matches.length) {
@@ -103,7 +104,18 @@ export default function TranscriptScreen() {
             <IconButton
               icon="export"
               label="Export transcript"
-              onPress={() => void shareTranscript(db, episode.id)}
+              onPress={() => {
+                void (async () => {
+                  try {
+                    await shareTranscript(db, episode.id);
+                  } catch (e) {
+                    Alert.alert(
+                      'Export failed',
+                      e instanceof Error ? e.message : 'Something went wrong.',
+                    );
+                  }
+                })();
+              }}
             />
           )}
           {timed ? (
@@ -136,7 +148,8 @@ export default function TranscriptScreen() {
             onPress={() => setHit((h) => h + 1)}
             hitSlop={8}
             accessibilityRole="button"
-            accessibilityLabel="Next match">
+            accessibilityLabel="Next match"
+            style={styles.matchCount}>
             <Txt variant="smallBold" secondary>
               {matches.length ? `${(hit % matches.length) + 1} / ${matches.length}` : '0'}
             </Txt>
@@ -157,7 +170,7 @@ export default function TranscriptScreen() {
         }
         renderItem={({ item, index }) => {
           const isCurrent = index === current;
-          const isMatch = matches.includes(index);
+          const isMatch = matchSet.has(index);
           return (
             <Pressable
               onPress={() => item.start >= 0 && void playEpisodeAt(db, episode.id, item.start)}
@@ -232,7 +245,7 @@ export default function TranscriptScreen() {
               </>
             )}
             {result.status !== 'loading' && (
-              <Button label="Back to the player" kind="secondary" onPress={() => router.back()} />
+              <Button label="Go back" kind="secondary" onPress={() => router.back()} />
             )}
           </View>
         }
@@ -252,6 +265,7 @@ const styles = StyleSheet.create({
     borderRadius: Radius.medium,
   },
   input: { flex: 1, paddingVertical: 10, fontSize: 15 },
+  matchCount: { minHeight: 44, justifyContent: 'center' },
   cue: {
     paddingHorizontal: Spacing.three,
     paddingVertical: 10,

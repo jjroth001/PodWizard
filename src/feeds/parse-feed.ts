@@ -1,6 +1,6 @@
 import { XMLParser } from 'fast-xml-parser';
 
-import { decodeEntities, parseDate, parseDuration } from './text';
+import { parseDate, parseDuration } from './text';
 
 export type ParsedEpisode = {
   /** Feed guid, or the enclosure URL when a feed has none. */
@@ -79,7 +79,7 @@ function text(value: unknown): string | null {
   if (value == null) return null;
   if (Array.isArray(value)) return text(value[0]);
   if (typeof value === 'object') return text((value as Node)['#text']);
-  const s = decodeEntities(String(value)).trim();
+  const s = String(value).trim();
   return s || null;
 }
 
@@ -237,8 +237,8 @@ export async function parseFeedInSteps(
 ): Promise<ParsedFeed> {
   const first = xml.indexOf('<item');
   if (first === -1) return parseFeed(xml, feedUrl);
-  const show = parseFeed(`${xml.slice(0, first)}</channel></rss>`, feedUrl);
   try {
+    const show = parseFeed(`${xml.slice(0, first)}</channel></rss>`, feedUrl);
     const episodes: ParsedEpisode[] = [];
     const seen = new Set<string>();
     let at = first;

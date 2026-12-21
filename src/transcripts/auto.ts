@@ -2,7 +2,7 @@ import type { SQLiteDatabase } from 'expo-sqlite';
 import { useSyncExternalStore } from 'react';
 
 import { PlayerCore } from '@modules/player-core/src';
-import { getSettings } from '@/db/settings';
+import { getSettings, type Settings } from '@/db/settings';
 
 import { ensureTranscript } from './transcripts';
 import {
@@ -47,6 +47,13 @@ export function useAutoTranscribeStatus(): AutoStatus {
 const failed = new Set<number>();
 let running = false;
 
+type PlayerCoreAuto = { setAutoTranscribeAlways?: (always: boolean) => void };
+
+const hasModel = (s: Settings) => {
+  const m = SPEECH_MODELS.find((x) => x.id === s.speechModel);
+  return !!m && !!modelUri(m.id);
+};
+
 const CANDIDATES = `
   SELECT e.id, e.title FROM episode e
   JOIN episode_state s ON s.episode_id = e.id
@@ -67,8 +74,10 @@ export async function runAutoTranscribe(db: SQLiteDatabase) {
     for (;;) {
       const settings = await getSettings(db);
       const waiting = await candidates(db);
-      // The background worker only wakes Pod Wizard when something is waiting.
-      PlayerCore.setTranscribePending(settings.autoTranscribe === 'always' ? waiting.length : 0);
+      const alwaysReady = settings.autoTranscribe === 'always' && hasModel(settings);
+      // The background worker only wakes Pod Wizard when something is waiting and a model exists.
+      PlayerCore.setTranscribePending(alwaysReady ? waiting.length : 0);
+      (PlayerCore as PlayerCoreAuto | null)?.setAutoTranscribeAlways?.(alwaysReady);
       if (settings.autoTranscribe === 'off') {
         setStatus({ state: 'off' });
         return;
@@ -135,10 +144,12 @@ export async function runAutoTranscribe(db: SQLiteDatabase) {
 export async function syncBackgroundTranscribe(db: SQLiteDatabase) {
   if (!PlayerCore) return;
   const settings = await getSettings(db);
+  const alwaysReady = settings.autoTranscribe === 'always' && hasModel(settings);
   // The charging worker also finds repeated ads, so it runs when ad skipping is on too.
-  PlayerCore.configureBackgroundTranscribe(settings.autoTranscribe === 'always' || settings.adSkip);
+  PlayerCore.configureBackgroundTranscribe(alwaysReady || settings.adSkip);
+  (PlayerCore as PlayerCoreAuto | null)?.setAutoTranscribeAlways?.(alwaysReady);
   const waiting = await candidates(db);
-  PlayerCore.setTranscribePending(settings.autoTranscribe === 'always' ? waiting.length : 0);
+  PlayerCore.setTranscribePending(alwaysReady ? waiting.length : 0);
 }
 
 /**

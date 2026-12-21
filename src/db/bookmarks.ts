@@ -34,6 +34,7 @@ export async function addBookmark(
   positionS: number,
   title?: string,
   passage?: string | null,
+  createdAt = Date.now(),
 ) {
   const result = await db.runAsync(
     'INSERT INTO bookmark (episode_id, position_s, title, transcript_passage, created_at) VALUES (?, ?, ?, ?, ?)',
@@ -41,7 +42,7 @@ export async function addBookmark(
     positionS,
     title ?? `Bookmark at ${clock(positionS * 1000)}`,
     passage ?? null,
-    Date.now(),
+    createdAt,
   );
   return result.lastInsertRowId;
 }

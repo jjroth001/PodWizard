@@ -3,6 +3,7 @@ import type { SQLiteDatabase } from 'expo-sqlite';
 import type { EmbeddedChapter } from '@modules/player-core/src';
 import { inTransaction } from '@/db/library';
 import { getSettings, setSetting } from '@/db/settings';
+import { basicAuth, getFeedLogin, sameSite } from '@/feeds/credentials';
 import { fetchWithTimeout } from '@/lib/http';
 
 export type Chapter = {
@@ -120,9 +121,14 @@ export async function saveChapters(
   if (chapters.length === 0) return;
   const ads = await adSkipOn(db, episodeId);
   await inTransaction(db, async () => {
+    const unchecked = await db.getAllAsync<{ start_s: number }>(
+      'SELECT start_s FROM chapter WHERE episode_id = ? AND selected = 0',
+      episodeId,
+    );
     await db.runAsync('DELETE FROM chapter WHERE episode_id = ?', episodeId);
     for (const c of chapters) {
-      const selected = ads.on && isAdTitle(c.title, ads.keywords) ? 0 : 1;
+      const wasUnchecked = unchecked.some((u) => Math.abs(u.start_s - c.start) <= 1);
+      const selected = wasUnchecked || (ads.on && isAdTitle(c.title, ads.keywords)) ? 0 : 1;
       await db.runAsync(
         `INSERT OR REPLACE INTO chapter (episode_id, start_s, end_s, title, image_url, url, selected, source)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -153,13 +159,24 @@ export async function ensureChapters(db: SQLiteDatabase, episodeId: number) {
     episodeId,
   );
   if (existing?.source === 'json') return;
-  const episode = await db.getFirstAsync<{ chapters_url: string | null }>(
-    'SELECT chapters_url FROM episode WHERE id = ?',
+  const episode = await db.getFirstAsync<{ chapters_url: string | null; feed_url: string }>(
+    `SELECT e.chapters_url, p.feed_url
+     FROM episode e JOIN podcast p ON p.id = e.podcast_id
+     WHERE e.id = ?`,
     episodeId,
   );
   if (!episode?.chapters_url) return;
   try {
-    const response = await fetchWithTimeout(episode.chapters_url, {}, 30_000);
+    const settings = await getSettings(db);
+    const headers: Record<string, string> = {};
+    if (
+      settings.privateFeeds.includes(episode.feed_url) &&
+      sameSite(episode.feed_url, episode.chapters_url)
+    ) {
+      const login = await getFeedLogin(episode.feed_url);
+      if (login) headers.Authorization = basicAuth(login);
+    }
+    const response = await fetchWithTimeout(episode.chapters_url, { headers }, 30_000);
     if (!response.ok) return;
     const chapters = parseChaptersJson(await response.text());
     await saveChapters(db, episodeId, chapters, 'json');

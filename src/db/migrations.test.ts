@@ -107,3 +107,30 @@ describe('migration 7 (half-played episodes stay in Up Next)', () => {
     expect(raw.prepare('SELECT COUNT(*) AS n FROM queue_item').get()).toEqual({ n: 0 });
   });
 });
+
+describe('migration 8 (performance indexes)', () => {
+  it('upgrades a v7 database and adds all expected indexes', async () => {
+    const { raw, db } = testDb();
+    for (const sql of MIGRATIONS.slice(0, 7)) raw.exec(sql);
+    raw.exec('PRAGMA user_version = 7');
+
+    await migrateDbIfNeeded(db);
+
+    expect(raw.prepare('PRAGMA user_version').get()).toEqual({ user_version: MIGRATIONS.length });
+    const expected = [
+      'playlist_item_episode',
+      'episode_state_progress',
+      'episode_state_downloads',
+      'episode_state_starred',
+      'listen_event_episode_started',
+      'listen_event_started',
+    ];
+    const allIndexes = raw.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").all() as {
+      name: string;
+    }[];
+    const names = new Set(allIndexes.map((r) => r.name));
+    for (const idx of expected) {
+      expect(names.has(idx)).toBe(true);
+    }
+  });
+});

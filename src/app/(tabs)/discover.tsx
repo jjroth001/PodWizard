@@ -152,33 +152,39 @@ function useList(key: ListKey | null, withFeeds: boolean) {
   };
 }
 
-/** Recommendations are worked out again at most every half hour. */
-let recentRecommendations: { at: number; items: Recommendation[] } | null = null;
+/** Recommendations are worked out again at most every half hour, or when subscriptions change. */
+let recentRecommendations: { at: number; key: string; items: Recommendation[] } | null = null;
 
-function freshRecommendations(): Recommendation[] | null {
-  return recentRecommendations && Date.now() - recentRecommendations.at < LISTS_MS
+function freshRecommendations(key: string | null): Recommendation[] | null {
+  if (key == null) return null;
+  return recentRecommendations &&
+    recentRecommendations.key === key &&
+    Date.now() - recentRecommendations.at < LISTS_MS
     ? recentRecommendations.items
     : null;
 }
 
-function useRecommendations(active: boolean): Recommendation[] | null {
+function useRecommendations(active: boolean, subKey: string | null): Recommendation[] | null {
   const db = useSQLiteContext();
-  const [items, setItems] = useState<Recommendation[] | null>(freshRecommendations);
+  const [state, setState] = useState<{ key: string; items: Recommendation[] } | null>(() => {
+    const cached = freshRecommendations(subKey);
+    return cached && subKey != null ? { key: subKey, items: cached } : null;
+  });
   useEffect(() => {
-    if (!active || freshRecommendations()) return;
+    if (!active || subKey == null || freshRecommendations(subKey)) return;
     let live = true;
     recommendedShows(db).then(
       (found) => {
-        recentRecommendations = { at: Date.now(), items: found };
-        if (live) setItems(found);
+        recentRecommendations = { at: Date.now(), key: subKey, items: found };
+        if (live) setState({ key: subKey, items: found });
       },
-      () => live && setItems([]),
+      () => live && setState({ key: subKey, items: [] }),
     );
     return () => {
       live = false;
     };
-  }, [db, active]);
-  return items;
+  }, [db, active, subKey]);
+  return subKey != null && state?.key === subKey ? state.items : freshRecommendations(subKey);
 }
 
 /** "Picked by Low Tide Radio and 2 others you follow". */
@@ -217,15 +223,16 @@ export default function DiscoverScreen() {
   const [opened, setOpened] = useState(false);
   useFocusEffect(useCallback(() => setOpened(true), []));
   const list = useList(chosen === FOR_YOU ? null : chosen, true);
-  const recommended = useRecommendations(opened);
 
   // The categories of the shows you follow put the matching rows and chips first.
-  const followed =
-    useDbQuery(['podcast'], (d) =>
-      d.getAllAsync<{ categories: string | null }>(
-        'SELECT categories FROM podcast WHERE subscribed = 1',
-      ),
-    ).data ?? [];
+  const followedQuery = useDbQuery(['podcast'], (d) =>
+    d.getAllAsync<{ id: number; categories: string | null }>(
+      'SELECT id, categories FROM podcast WHERE subscribed = 1 ORDER BY id',
+    ),
+  );
+  const followed = followedQuery.data ?? [];
+  const subKey = followedQuery.data ? followedQuery.data.map((p) => p.id).join(',') : null;
+  const recommended = useRecommendations(opened, subKey);
   const categories = categoriesForYou(
     followed.map((p) => {
       try {
@@ -582,7 +589,13 @@ const styles = StyleSheet.create({
     borderRadius: Radius.medium,
   },
   input: { flex: 1, paddingVertical: 12, fontSize: 15 },
-  chip: { paddingHorizontal: Spacing.three, paddingVertical: 9, borderRadius: Radius.pill },
+  chip: {
+    paddingHorizontal: Spacing.three,
+    paddingVertical: 9,
+    borderRadius: Radius.pill,
+    minHeight: 44,
+    justifyContent: 'center',
+  },
   section: { marginHorizontal: Spacing.four, marginTop: Spacing.four, marginBottom: Spacing.two },
   message: { marginHorizontal: Spacing.four, marginTop: Spacing.two },
   spinner: { marginTop: Spacing.four },

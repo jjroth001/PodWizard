@@ -1,8 +1,10 @@
 package org.caster.playercore
 
+import android.os.Build
 import android.util.Xml
 import org.xmlpull.v1.XmlPullParser
 import java.io.StringReader
+import java.net.URL
 import java.util.Locale
 import java.util.TimeZone
 
@@ -19,7 +21,7 @@ internal data class PeekItem(
  * A light pass over a feed (the app does the full parse later): items with an enclosure,
  * guid falling back to the enclosure URL, same as the JS parser.
  */
-internal fun peekFeed(xml: String): List<PeekItem> {
+internal fun peekFeed(xml: String, baseUrl: String? = null): List<PeekItem> {
   val parser = Xml.newPullParser()
   parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
   parser.setInput(StringReader(xml))
@@ -67,9 +69,12 @@ internal fun peekFeed(xml: String): List<PeekItem> {
             field = null
           } else if (name == "item") {
             inItem = false
-            val enclosure = url
-            if (!enclosure.isNullOrBlank()) {
-              items += PeekItem(guid ?: enclosure, title ?: "New episode", enclosure, mime, parseRfc822(pub))
+            val rawUrl = url
+            if (!rawUrl.isNullOrBlank()) {
+              val resolvedUrl = runCatching {
+                if (baseUrl != null) URL(URL(baseUrl), rawUrl).toString() else rawUrl
+              }.getOrDefault(rawUrl)
+              items += PeekItem(guid ?: resolvedUrl, title ?: "New episode", resolvedUrl, mime, parsePubDate(pub))
             }
           }
         }
@@ -90,6 +95,42 @@ private val ZONES = mapOf(
 private val RFC = Regex(
   """^(?:[A-Za-z]{3,},?\s+)?(\d{1,2})\s+([A-Za-z]{3})[A-Za-z]*\.?\s+(\d{2,4})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*([+-]\d{4}|[A-Za-z]{1,4})?"""
 )
+private val ISO = Regex(
+  """^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?)?(Z|[+-]\d{2}:?\d{2})?$"""
+)
+
+/** Parses RFC-822 or ISO-8601 publication dates; 0 when unreadable. */
+internal fun parsePubDate(value: String?): Long {
+  val trimmed = value?.trim()?.ifEmpty { null } ?: return 0
+  val rfc = parseRfc822(trimmed)
+  if (rfc != 0L) return rfc
+  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+    runCatching { java.time.Instant.parse(trimmed).toEpochMilli() }.getOrNull()?.let { return it }
+    runCatching { java.time.OffsetDateTime.parse(trimmed).toInstant().toEpochMilli() }.getOrNull()?.let { return it }
+  }
+  val m = ISO.find(trimmed) ?: return 0
+  val (y, mo, d, hh, mm, ss, zone) = m.destructured
+  val offset = when {
+    zone.isEmpty() || zone.equals("Z", ignoreCase = true) -> 0
+    else -> {
+      val clean = zone.replace(":", "")
+      val sign = if (clean[0] == '-') -1 else 1
+      sign * (clean.substring(1, 3).toInt() * 60 + clean.substring(3, 5).toInt())
+    }
+  }
+  val cal = java.util.Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+    clear()
+    set(
+      y.toInt(),
+      mo.toInt() - 1,
+      d.toInt(),
+      hh.ifEmpty { "0" }.toInt(),
+      mm.ifEmpty { "0" }.toInt(),
+      ss.ifEmpty { "0" }.toInt(),
+    )
+  }
+  return cal.timeInMillis - offset * 60_000L
+}
 
 /** RSS dates (same rules as src/feeds/text.ts); 0 when unreadable. */
 internal fun parseRfc822(value: String?): Long {

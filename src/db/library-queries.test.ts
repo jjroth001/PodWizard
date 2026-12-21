@@ -1,17 +1,26 @@
+import { runAutoArchive } from './archive';
+import { addBookmark, listBookmarks } from './bookmarks';
+import { createFolder, listFolders, movePodcastToFolder } from './folders';
 import {
+  clearNewCount,
   getEpisode,
   keepInQueue,
   listEpisodes,
   listInProgress,
+  listNewReleases,
   listQueue,
   pruneUnfollowed,
   queueEpisode,
+  queueEpisodes,
+  queueListeners,
   savePosition,
   setArchived,
   setPlayed,
+  setPodcastSetting,
   setStarred,
 } from './library';
-import { addToPlaylist, createPlaylist } from './playlists';
+import { addToPlaylist, createPlaylist, playlistEpisodes } from './playlists';
+import { setSetting } from './settings';
 import { addPodcast, testDb } from './testing';
 
 const updatedAt = (raw: ReturnType<typeof testDb>['raw'], episodeId: number) =>
@@ -132,5 +141,111 @@ describe('leaving an episode partway through', () => {
     await setPlayed(db, 102, true);
     await keepInQueue(db, 102, 1800);
     expect(await queued(db)).toEqual([]);
+  });
+});
+
+describe('queueEpisodes, folders, playlists, archive and bookmarks', () => {
+  it('queues multiple episodes in order and fires listeners once per episode', async () => {
+    const { db, raw } = testDb();
+    addPodcast(raw, { id: 1, episodes: 4 });
+    await queueEpisode(db, 101, 'last');
+    const seen: number[] = [];
+    const listener = (_db: unknown, id: number) => seen.push(id);
+    queueListeners.add(listener);
+    try {
+      await queueEpisodes(db, [102, 103]);
+      expect((await listQueue(db)).map((e) => e.id)).toEqual([101, 102, 103]);
+      expect(seen).toEqual([102, 103]);
+
+      await queueEpisodes(db, [104, 102], true);
+      expect((await listQueue(db)).map((e) => e.id)).toEqual([104, 102]);
+    } finally {
+      queueListeners.delete(listener);
+    }
+  });
+
+  it('lists folders with up to 4 artworks in one query and accepts custom color/sortOrder', async () => {
+    const { db, raw } = testDb();
+    const f1 = await createFolder(db, 'News', '#123456', 5);
+    for (let i = 1; i <= 5; i++) {
+      addPodcast(raw, { id: i, episodes: 1 });
+      raw
+        .prepare('UPDATE podcast SET title = ?, artwork_url = ? WHERE id = ?')
+        .run(`Show ${i}`, `https://img/${i}.jpg`, i);
+      await movePodcastToFolder(db, i, f1);
+    }
+    const folders = await listFolders(db);
+    expect(folders).toHaveLength(1);
+    expect(folders[0]).toMatchObject({
+      id: f1,
+      name: 'News',
+      color: '#123456',
+      sort_order: 5,
+      podcast_count: 5,
+      new_count: 5,
+      artworks: [
+        'https://img/1.jpg',
+        'https://img/2.jpg',
+        'https://img/3.jpg',
+        'https://img/4.jpg',
+      ],
+    });
+  });
+
+  it('clearNewCount clears new releases without marking episodes played', async () => {
+    const { db, raw } = testDb();
+    addPodcast(raw, { id: 1, episodes: 2 });
+    expect(await listNewReleases(db)).toHaveLength(2);
+    await clearNewCount(db, 1);
+    expect(await listNewReleases(db)).toHaveLength(0);
+    expect((await getEpisode(db, 101))?.played).toBe(0);
+  });
+
+  it('adds playlist items atomically and preserves bookmark createdAt', async () => {
+    const { db, raw } = testDb();
+    addPodcast(raw, { id: 1, episodes: 2 });
+    const plId = await createPlaylist(db, 'Favs', 'manual');
+    await addToPlaylist(db, plId, 101);
+    await addToPlaylist(db, plId, 102);
+    await addToPlaylist(db, plId, 101);
+    const items = await playlistEpisodes(db, {
+      id: plId,
+      name: 'Favs',
+      type: 'manual',
+      rules_json: null,
+      sort_order: 0,
+      created_at: 1,
+    });
+    expect(items.map((e) => e.id)).toEqual([101, 102]);
+
+    await addBookmark(db, 101, 45, 'Intro', null, 1234567);
+    expect((await listBookmarks(db, 101))[0].created_at).toBe(1234567);
+  });
+
+  it('runAutoArchive does not overwrite updated_at and spares active downloads', async () => {
+    const { db, raw } = testDb();
+    addPodcast(raw, { id: 1, episodes: 3 });
+    await setPodcastSetting(db, 1, 'archive_played_h', 1);
+    await setPodcastSetting(db, 1, 'archive_inactive_h', 1);
+    await setSetting(db, 'nowPlaying', null);
+
+    // Episode 101: played long ago
+    raw.exec(
+      `INSERT INTO episode_state (episode_id, position_s, played, played_at, updated_at)
+       VALUES (101, 0, 1, 1000, 1000)`,
+    );
+    // Episode 102: unstarted, currently downloading
+    raw.exec(
+      `INSERT INTO episode_state (episode_id, position_s, played, download_status, updated_at)
+       VALUES (102, 0, 0, 'downloading', 2000)`,
+    );
+    // Episode 103: unstarted, old pub_date, no state row yet
+
+    const now = 100 * 86_400_000;
+    const count = await runAutoArchive(db, now);
+    expect(count).toBe(2); // 101 and 103 archived, 102 kept
+    expect(updatedAt(raw, 101)).toBe(1000);
+    expect(updatedAt(raw, 103)).toBe(0);
+    expect((await getEpisode(db, 102))?.archived).toBe(0);
   });
 });

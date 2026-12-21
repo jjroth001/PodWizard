@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Pressable, StyleSheet, TextInput, View } from 'react-native';
 
 import { closeSheet, showCustomSheet } from '@/components/sheet';
@@ -24,6 +24,7 @@ function SignInForm({
   labels: Labels;
 }) {
   const theme = useTheme();
+  const passwordRef = useRef<TextInput>(null);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const ready = username.trim().length > 0 && password.length > 0;
@@ -45,9 +46,12 @@ function SignInForm({
         placeholder={labels.user}
         placeholderTextColor={theme.textSecondary}
         returnKeyType="next"
+        blurOnSubmit={false}
+        onSubmitEditing={() => passwordRef.current?.focus()}
         style={input}
       />
       <TextInput
+        ref={passwordRef}
         value={password}
         onChangeText={setPassword}
         secureTextEntry

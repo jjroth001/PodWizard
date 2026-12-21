@@ -18,6 +18,7 @@ internal object SecretBox {
   private const val ALIAS = "caster-secrets"
   private const val TRANSFORM = "AES/GCM/NoPadding"
 
+  @Synchronized
   private fun key(): SecretKey {
     val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
     (store.getKey(ALIAS, null) as? SecretKey)?.let { return it }

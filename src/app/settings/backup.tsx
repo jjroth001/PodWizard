@@ -78,6 +78,17 @@ export default function BackupSettings() {
     }
   };
 
+  const runExport = async (label: string, work: () => Promise<void>) => {
+    setBusy(label);
+    try {
+      await work();
+    } catch (e) {
+      Alert.alert('Export failed', e instanceof Error ? e.message : 'Something went wrong.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
   return (
     <SettingsPage title="Backup & import">
       <Section title="Backups">
@@ -85,7 +96,7 @@ export default function BackupSettings() {
           icon="export"
           label="Back up now"
           hint="Everything: podcasts, progress, playlists, bookmarks, settings"
-          onPress={() => void shareBackup(db)}
+          onPress={() => void runExport('Preparing backup…', () => shareBackup(db))}
         />
         <RowDivider />
         <PickerRow
@@ -144,7 +155,7 @@ export default function BackupSettings() {
           icon="upload-simple"
           label="Export subscriptions"
           hint="As an OPML file any podcast app can read"
-          onPress={() => void shareOpml(db)}
+          onPress={() => void runExport('Exporting subscriptions…', () => shareOpml(db))}
         />
       </Section>
 

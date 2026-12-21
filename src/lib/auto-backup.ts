@@ -1,4 +1,4 @@
-import { Directory, File } from 'expo-file-system';
+import { Directory, File, FileMode } from 'expo-file-system';
 import type { SQLiteDatabase } from 'expo-sqlite';
 
 import { createBackup } from '@/db/backup';
@@ -15,8 +15,29 @@ export const BACKUPS_KEPT = 7;
 const PREFIX = 'podwizard-backup-';
 /** Backups made before the app was renamed; they count toward the limit and are tidied too. */
 const OLD_PREFIX = 'caster-backup-';
+const BACKUP_FILE_RE = /((?:podwizard|caster)-backup-[^/:\\]*\.json)$/;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** Extracts the plain backup filename from an `expo-file-system` name or SAF `content://` URI. */
+export function extractBackupName(nameOrUri: string): string {
+  let decoded = nameOrUri;
+  try {
+    decoded = decodeURIComponent(nameOrUri);
+  } catch {
+    // Keep raw string if percent-encoding is malformed.
+  }
+  const trimmed = decoded.replace(/\/+$/, '');
+  const match = trimmed.match(BACKUP_FILE_RE);
+  if (match) return match[1];
+  return trimmed.split(/[/:\\]/).pop() ?? trimmed;
+}
+
+function fileBackupName(file: File): string {
+  const fromName = typeof file.name === 'string' ? extractBackupName(file.name) : '';
+  if (fromName.startsWith(PREFIX) || fromName.startsWith(OLD_PREFIX)) return fromName;
+  return typeof file.uri === 'string' ? extractBackupName(file.uri) : fromName;
+}
 
 export function isBackupDue(
   every: 'off' | 'daily' | 'weekly',
@@ -32,6 +53,7 @@ export function isBackupDue(
 /** Of the files in the backup folder, the automatic backups to remove (oldest beyond the limit). */
 export function backupsToRemove(names: string[], keep = BACKUPS_KEPT): string[] {
   return names
+    .map(extractBackupName)
     .filter((n) => (n.startsWith(PREFIX) || n.startsWith(OLD_PREFIX)) && n.endsWith('.json'))
     .sort()
     .reverse()
@@ -71,12 +93,54 @@ export async function writeAutoBackup(db: SQLiteDatabase): Promise<boolean> {
     const folder = new Directory(settings.autoBackupFolder);
     const name = `${PREFIX}${new Date().toISOString().slice(0, 10)}.json`;
     const backup = JSON.stringify(await createBackup(db));
-    const existing = folder.list();
-    // Today's backup is replaced rather than saved again as "(1)".
-    existing.filter((f) => f instanceof File && f.name === name).forEach((f) => f.delete());
-    folder.createFile(name, 'application/json').write(backup);
-    const old = backupsToRemove(existing.map((f) => f.name).filter((n) => n !== name));
-    existing.filter((f) => f instanceof File && old.includes(f.name)).forEach((f) => f.delete());
+    const existing = folder.list().filter((f): f is File => f instanceof File);
+    const named = existing.map((f) => ({ file: f, name: fileBackupName(f) }));
+    const todayFiles = named.filter((entry) => entry.name === name).map((entry) => entry.file);
+
+    let written: File;
+    if (todayFiles.length > 0) {
+      written = todayFiles[0];
+      // SAF's `write()` uses `"w"` without `"t"`, which can leave trailing bytes if the new
+      // backup is shorter; `FileMode.Truncate` (`"wt"`) truncates before writing.
+      if (typeof written.open === 'function') {
+        const handle = written.open(FileMode?.Truncate ?? ('wt' as FileMode));
+        try {
+          handle.writeBytes(new TextEncoder().encode(backup));
+        } finally {
+          handle.close();
+        }
+      } else {
+        written.write(backup);
+      }
+    } else {
+      written = folder.createFile(name, 'application/json');
+      written.write(backup);
+    }
+
+    // Verify the written backup before deleting duplicates or older backups.
+    if (written.exists === false || (typeof written.size === 'number' && written.size === 0)) {
+      throw new Error('Backup file could not be verified.');
+    }
+    if (typeof written.text === 'function') {
+      const verifyText = await written.text();
+      if (verifyText !== backup) {
+        throw new Error('Backup file verification mismatch.');
+      }
+    }
+
+    for (const dup of todayFiles.slice(1)) {
+      dup.delete();
+    }
+    const old = new Set(
+      backupsToRemove([
+        name,
+        ...new Set(named.filter((entry) => entry.name !== name).map((entry) => entry.name)),
+      ]),
+    );
+    for (const entry of named) {
+      if (old.has(entry.name)) entry.file.delete();
+    }
+
     await setSetting(db, 'lastAutoBackupAt', Date.now());
     await setSetting(db, 'autoBackupError', null);
     return true;

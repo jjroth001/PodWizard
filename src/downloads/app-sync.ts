@@ -18,6 +18,7 @@ import { syncPrivateLogins } from '@/feeds/private';
 import { refreshAll } from '@/feeds/sync';
 import { runAutoBackupIfDue } from '@/lib/auto-backup';
 import { runSteps } from '@/lib/steps';
+import { flushPlayerOnBackground } from '@/player/controller';
 import { redetectTranscriptAds } from '@/transcripts/transcripts';
 
 import { processInbox, writeBackgroundConfig } from './background';
@@ -100,6 +101,7 @@ export function startAppSync(db: SQLiteDatabase): () => void {
     }
     if (state === 'background') {
       void runSteps([
+        () => flushPlayerOnBackground(db),
         () => runAutoBackupIfDue(db),
         () => writeBackgroundConfig(db),
         () => writeAutoLibrary(db),
@@ -109,14 +111,17 @@ export function startAppSync(db: SQLiteDatabase): () => void {
   // Keep Android Auto's lists and the kept covers current while the app is open (a burst of
   // changes writes once).
   let autoTimer: ReturnType<typeof setTimeout> | undefined;
-  const AUTO_TABLES = ['queue_item', 'episode_state', 'playlist', 'playlist_item', 'podcast'];
-  const changes = addDatabaseChangeListener(({ tableName }) => {
-    if (!AUTO_TABLES.includes(tableName)) return;
+  const AUTO_TABLES = ['queue_item', 'playlist', 'playlist_item', 'podcast'];
+  const scheduleAutoSync = () => {
     clearTimeout(autoTimer);
     autoTimer = setTimeout(
       () => void runSteps([() => writeAutoLibrary(db), () => keepLibraryArtwork(db)]),
       5000,
     );
+  };
+  const changes = addDatabaseChangeListener(({ tableName }) => {
+    if (!AUTO_TABLES.includes(tableName)) return;
+    scheduleAutoSync();
   });
   const downloads = PlayerCore?.addListener('onDownload', (event) => {
     void runSteps([
@@ -124,6 +129,7 @@ export function startAppSync(db: SQLiteDatabase): () => void {
       async () => {
         if (event.state !== 'done') return;
         await enforceStorageCap(db);
+        scheduleAutoSync();
         await detectRepeatedAds(db);
       },
     ]);

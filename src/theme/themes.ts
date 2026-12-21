@@ -23,6 +23,8 @@ export type Theme = {
   onAccent: string;
   /** Unfilled part of progress bars and rings. */
   track: string;
+  /** Buffered-ahead part of a streaming scrubber bar. */
+  trackBuffered: string;
   tabBar: string;
   tabBarBorder: string;
   /** Background of the selected tab's pill. */
@@ -31,6 +33,8 @@ export type Theme = {
   tabActive: string;
   miniPlayer: string;
   miniPlayerText: string;
+  /** Accent colour guaranteed >= 4.5:1 contrast on `miniPlayer`. */
+  miniPlayerAccent: string;
   danger: string;
   /** Large titles use a serif face in Paper and Dusk. */
   serifTitles: boolean;
@@ -55,12 +59,14 @@ export const THEMES: Record<ThemeName, Theme> = {
     accent: '#B04730',
     onAccent: '#FFFFFF',
     track: '#D2C4B1',
+    trackBuffered: 'rgba(42, 35, 30, 0.22)',
     tabBar: '#FBF8F3',
     tabBarBorder: '#E9E0D4',
     tabSelected: 'transparent',
     tabActive: '#B04730',
     miniPlayer: '#2B2520',
     miniPlayerText: '#F6F1EA',
+    miniPlayerAccent: '#F29B7E',
     danger: '#B03A2E',
     serifTitles: true,
     floatingTabBar: false,
@@ -72,19 +78,21 @@ export const THEMES: Record<ThemeName, Theme> = {
     background: '#1A3350',
     gradient: ['#1D2547', '#1A3350', '#123F48'],
     text: '#F4F1EC',
-    textSecondary: 'rgba(244,241,236,0.62)',
+    textSecondary: 'rgba(244, 241, 236, 0.72)',
     card: 'rgba(255,255,255,0.08)',
     cardBorder: 'rgba(255,255,255,0.16)',
     element: 'rgba(255,255,255,0.12)',
     accent: '#F2B880',
     onAccent: '#1D2547',
     track: 'rgba(255,255,255,0.18)',
+    trackBuffered: 'rgba(255, 255, 255, 0.26)',
     tabBar: 'rgba(20,26,52,0.92)',
     tabBarBorder: 'rgba(255,255,255,0.16)',
     tabSelected: 'rgba(255,255,255,0.14)',
     tabActive: '#F4F1EC',
     miniPlayer: '#2A3B5E',
     miniPlayerText: '#F4F1EC',
+    miniPlayerAccent: '#F2B880',
     danger: '#FF9C8A',
     serifTitles: true,
     floatingTabBar: true,
@@ -103,12 +111,14 @@ export const THEMES: Record<ThemeName, Theme> = {
     accent: '#8FD3B0',
     onAccent: '#06110C',
     track: 'rgba(255,255,255,0.16)',
+    trackBuffered: 'rgba(255, 255, 255, 0.26)',
     tabBar: '#0A0A0A',
     tabBarBorder: '#1F1F1F',
     tabSelected: 'rgba(143,211,176,0.18)',
     tabActive: '#8FD3B0',
     miniPlayer: '#1E3A35',
     miniPlayerText: '#F5F5F5',
+    miniPlayerAccent: '#8FD3B0',
     danger: '#FF8A80',
     serifTitles: false,
     floatingTabBar: false,

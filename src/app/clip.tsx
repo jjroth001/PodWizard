@@ -1,6 +1,8 @@
 import * as Sharing from 'expo-sharing';
+import { useSQLiteContext } from 'expo-sqlite';
 import { useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 
 import { PlayerCore } from '@modules/player-core/src';
 import { Button, Card } from '@/components/controls';
@@ -9,7 +11,7 @@ import { SubScreen } from '@/components/sub-screen';
 import { useTabBarSpace } from '@/components/tab-bar';
 import { Txt } from '@/components/text';
 import { clock } from '@/lib/format';
-import { engine } from '@/player/engine';
+import { playEpisodeAt } from '@/player/controller';
 import { useNowPlaying } from '@/player/use-now-playing';
 import { usePlayerState } from '@/player/use-player';
 import { useTheme } from '@/theme/theme-provider';
@@ -36,6 +38,7 @@ function Nudge({ label, onPress }: { label: string; onPress: () => void }) {
 
 /** Pick up to three minutes of the playing episode and share it as audio or a cover-art video. */
 export default function ClipScreen() {
+  const db = useSQLiteContext();
   const theme = useTheme();
   const tabSpace = useTabBarSpace();
   const episode = useNowPlaying();
@@ -46,6 +49,7 @@ export default function ClipScreen() {
     start: Math.max(0, here - 30),
     end: Math.max(1, here),
   }));
+  const [trackWidth, setTrackWidth] = useState(0);
   const [format, setFormat] = useState<Format>('audio');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -76,6 +80,23 @@ export default function ClipScreen() {
   const left = durationS ? range.start / durationS : 0;
   const width = durationS ? length / durationS : 0;
 
+  const scrubTo = (x: number) => {
+    if (!trackWidth || !durationS) return;
+    const len = Math.max(1, Math.min(MAX_S, length));
+    const target = Math.max(0, Math.min(1, x / trackWidth)) * durationS;
+    const maxStart = Math.max(0, durationS - len);
+    const s = Math.max(0, Math.min(maxStart, target - len / 2));
+    setRange({ start: s, end: Math.min(durationS, s + len) });
+  };
+
+  const scrubGesture = Gesture.Pan()
+    .enabled(durationS > 0)
+    .minDistance(0)
+    .failOffsetY([-12, 12])
+    .runOnJS(true)
+    .onBegin((e) => scrubTo(e.x))
+    .onUpdate((e) => scrubTo(e.x));
+
   const create = async () => {
     setBusy(true);
     setError(null);
@@ -88,7 +109,7 @@ export default function ClipScreen() {
         format,
       });
       await Sharing.shareAsync(uri, {
-        mimeType: format === 'audio' ? 'audio/mp4' : 'video/mp4',
+        mimeType: uri.endsWith('.m4a') ? 'audio/mp4' : 'video/mp4',
         dialogTitle: `Clip from ${episode.title}`,
       });
     } catch {
@@ -112,18 +133,27 @@ export default function ClipScreen() {
           {episode.podcast_title}
         </Txt>
 
-        <View style={[styles.track, { backgroundColor: theme.track }]}>
+        <GestureDetector gesture={scrubGesture}>
           <View
-            style={[
-              styles.selection,
-              {
-                left: `${left * 100}%`,
-                width: `${Math.max(width * 100, 1)}%`,
-                backgroundColor: theme.accent,
-              },
-            ]}
-          />
-        </View>
+            style={styles.trackTouch}
+            onLayout={(e) => setTrackWidth(e.nativeEvent.layout.width)}
+            accessible
+            accessibilityRole="adjustable"
+            accessibilityLabel="Clip window position">
+            <View style={[styles.track, { backgroundColor: theme.track }]}>
+              <View
+                style={[
+                  styles.selection,
+                  {
+                    left: `${left * 100}%`,
+                    width: `${Math.max(width * 100, 1)}%`,
+                    backgroundColor: theme.accent,
+                  },
+                ]}
+              />
+            </View>
+          </View>
+        </GestureDetector>
         <Txt variant="small" secondary style={styles.center}>
           {clock(range.start * 1000)} – {clock(range.end * 1000)} · {Math.round(length)} s (up to 3
           min)
@@ -152,10 +182,7 @@ export default function ClipScreen() {
             label="Listen from the start"
             icon="play-fill"
             kind="secondary"
-            onPress={() => {
-              void engine.seekTo(range.start * 1000);
-              void engine.play();
-            }}
+            onPress={() => void playEpisodeAt(db, episode.id, range.start)}
             style={styles.preview}
           />
         </Card>
@@ -205,11 +232,18 @@ export default function ClipScreen() {
 const styles = StyleSheet.create({
   pad: { paddingHorizontal: Spacing.four, gap: Spacing.two },
   center: { textAlign: 'center' },
-  track: { height: 10, borderRadius: 5, marginTop: Spacing.four, overflow: 'hidden' },
+  trackTouch: { height: 44, justifyContent: 'center', marginTop: Spacing.three },
+  track: { height: 10, borderRadius: 5, overflow: 'hidden' },
   selection: { position: 'absolute', top: 0, bottom: 0, borderRadius: 5 },
   card: { padding: Spacing.three, marginTop: Spacing.three, gap: Spacing.two },
   nudges: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.two },
-  nudge: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: Radius.pill },
+  nudge: {
+    minHeight: 44,
+    justifyContent: 'center',
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: Radius.pill,
+  },
   endLabel: { marginTop: Spacing.two },
   preview: { marginTop: Spacing.two },
   formatCard: { marginTop: Spacing.three, overflow: 'hidden' },

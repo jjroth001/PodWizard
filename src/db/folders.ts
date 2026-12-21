@@ -27,31 +27,43 @@ export async function listFolders(db: SQLiteDatabase): Promise<LibraryFolder[]> 
       (SELECT COUNT(*) FROM podcast p WHERE p.folder_id = f.id AND p.subscribed = 1) AS podcast_count,
       (SELECT COUNT(*) FROM episode e JOIN podcast p ON p.id = e.podcast_id
          LEFT JOIN episode_state s ON s.episode_id = e.id
-       WHERE p.folder_id = f.id AND p.subscribed = 1 AND COALESCE(e.pub_date, 0) >= p.new_since
+       WHERE p.folder_id = f.id AND p.subscribed = 1 AND (p.new_since <= 0 OR e.pub_date >= p.new_since)
          AND COALESCE(s.played, 0) = 0 AND COALESCE(s.archived, 0) = 0) AS new_count
     FROM folder f ORDER BY f.sort_order, f.name COLLATE NOCASE`);
-  const result: LibraryFolder[] = [];
-  for (const f of folders) {
-    const art = await db.getAllAsync<{ artwork_url: string | null }>(
-      'SELECT artwork_url FROM podcast WHERE folder_id = ? AND subscribed = 1 ORDER BY title COLLATE NOCASE LIMIT 4',
-      f.id,
-    );
-    result.push({ ...f, artworks: art.map((a) => a.artwork_url) });
+  const artRows = await db.getAllAsync<{ folder_id: number; artwork_url: string | null }>(`
+    SELECT folder_id, artwork_url FROM (
+      SELECT folder_id, artwork_url,
+             ROW_NUMBER() OVER (PARTITION BY folder_id ORDER BY title COLLATE NOCASE) AS rn
+      FROM podcast WHERE folder_id IS NOT NULL AND subscribed = 1
+    ) WHERE rn <= 4 ORDER BY folder_id, rn`);
+  const artByFolder = new Map<number, (string | null)[]>();
+  for (const row of artRows) {
+    const list = artByFolder.get(row.folder_id);
+    if (list) list.push(row.artwork_url);
+    else artByFolder.set(row.folder_id, [row.artwork_url]);
   }
-  return result;
+  return folders.map((f) => ({ ...f, artworks: artByFolder.get(f.id) ?? [] }));
 }
 
 export function getFolder(db: SQLiteDatabase, id: number) {
   return db.getFirstAsync<FolderRow>('SELECT * FROM folder WHERE id = ?', id);
 }
 
-export async function createFolder(db: SQLiteDatabase, name: string): Promise<number> {
-  const count = await db.getFirstAsync<{ n: number }>('SELECT COUNT(*) AS n FROM folder');
+export async function createFolder(
+  db: SQLiteDatabase,
+  name: string,
+  color?: string,
+  sortOrder?: number,
+): Promise<number> {
+  const count =
+    color === undefined || sortOrder === undefined
+      ? await db.getFirstAsync<{ n: number }>('SELECT COUNT(*) AS n FROM folder')
+      : null;
   const result = await db.runAsync(
     'INSERT INTO folder (name, color, sort_order) VALUES (?, ?, ?)',
     name.trim() || 'Folder',
-    FOLDER_COLORS[(count?.n ?? 0) % FOLDER_COLORS.length],
-    count?.n ?? 0,
+    color ?? FOLDER_COLORS[(count?.n ?? 0) % FOLDER_COLORS.length],
+    sortOrder ?? count?.n ?? 0,
   );
   return result.lastInsertRowId;
 }

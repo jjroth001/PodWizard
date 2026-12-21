@@ -19,6 +19,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.views.ExpoView
+import java.lang.ref.WeakReference
 
 /**
  * Shows the playing episode's video. Only one surface can show it at a time: the newest one
@@ -54,11 +55,17 @@ class VideoSurfaceView(context: Context, appContext: AppContext) : ExpoView(cont
     private val stack = mutableListOf<VideoSurfaceView>()
 
     private fun take(view: VideoSurfaceView) {
-      val player = PlayerCore.current() ?: return
       val previous = stack.lastOrNull()
       stack.remove(view)
       stack.add(view)
-      PlayerView.switchTargetView(player, previous?.playerView, view.playerView)
+      val player = PlayerCore.current() ?: return
+      PlayerView.switchTargetView(player, if (previous === view) null else previous?.playerView, view.playerView)
+    }
+
+    internal fun rebind() {
+      val player = PlayerCore.current() ?: return
+      val top = stack.lastOrNull() ?: return
+      PlayerView.switchTargetView(player, null, top.playerView)
     }
 
     private fun release(view: VideoSurfaceView) {
@@ -77,20 +84,30 @@ class VideoSurfaceView(context: Context, appContext: AppContext) : ExpoView(cont
 /** The full-screen video screen: rotation, hiding the system bars, picture-in-picture. */
 internal object VideoScreen {
   private val ratio = Rational(16, 9)
+  private var isOpen = false
+  private var currentActivity: WeakReference<Activity>? = null
 
   /** Open: the phone may rotate and Pod Wizard shrinks to a floating window when you leave it. */
   fun setOpen(activity: Activity?, open: Boolean) {
+    isOpen = open
+    currentActivity = activity?.let { WeakReference(it) }
     activity ?: return
     activity.requestedOrientation =
       if (open) ActivityInfo.SCREEN_ORIENTATION_FULL_USER else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+    refreshPip(activity)
+    if (!open) setImmersive(activity, false)
+  }
+
+  fun refreshPip(activity: Activity? = currentActivity?.get()) {
+    activity ?: return
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+      val autoEnter = isOpen && PlayerCore.current()?.isPlaying == true
       runCatching {
         activity.setPictureInPictureParams(
-          PictureInPictureParams.Builder().setAspectRatio(ratio).setAutoEnterEnabled(open).build()
+          PictureInPictureParams.Builder().setAspectRatio(ratio).setAutoEnterEnabled(autoEnter).build()
         )
       }
     }
-    if (!open) setImmersive(activity, false)
   }
 
   fun setImmersive(activity: Activity?, on: Boolean) {

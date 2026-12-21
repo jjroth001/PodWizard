@@ -1,4 +1,5 @@
 import { router } from 'expo-router';
+import { Alert } from 'react-native';
 
 import { NavRow, PickerRow, RowDivider } from '@/components/picker-row';
 import {
@@ -12,7 +13,18 @@ import {
 import { Txt } from '@/components/text';
 
 export default function AdSettings() {
-  const { s, set } = useSettingsEditor();
+  const { s, set, setSetting } = useSettingsEditor();
+
+  const clearBrands = () =>
+    Alert.alert(
+      'Clear learned sponsors?',
+      'Pod Wizard will forget sponsor names it picked up from transcripts. It can learn them again as you listen.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Clear', style: 'destructive', onPress: () => void setSetting('adBrands', []) },
+      ],
+    );
+
   return (
     <SettingsPage title="Ad skipping">
       <Section>
@@ -53,6 +65,16 @@ export default function AdSettings() {
             value={String(s.adKeywords.length)}
             onPress={() => router.push('/settings/ad-words?kind=chapters')}
           />
+          {s.adBrands.length > 0 && (
+            <>
+              <RowDivider />
+              <NavRow
+                label="Learned sponsors"
+                hint={`${s.adBrands.length} learned from transcripts`}
+                onPress={clearBrands}
+              />
+            </>
+          )}
         </Section>
       )}
       <Txt variant="small" secondary style={settingsStyles.note}>

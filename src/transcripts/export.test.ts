@@ -18,6 +18,9 @@ describe('transcript export', () => {
     expect(toSrt(cues)).toBe(
       '1\n00:00:00,000 --> 00:00:04,250\nRae: Welcome back.\n\n2\n01:02:05,500 --> 01:02:07,000\nThanks for listening.\n',
     );
+    expect(toSrt([{ start: 12.9999, end: 15.0004, text: 'Carry test.' }])).toBe(
+      '1\n00:00:13,000 --> 00:00:15,000\nCarry test.\n',
+    );
     expect(toSrt([{ start: -1, end: -1, text: 'Untimed.' }])).toBeNull();
   });
 

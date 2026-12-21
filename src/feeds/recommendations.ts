@@ -2,7 +2,7 @@ import type { SQLiteDatabase } from 'expo-sqlite';
 
 import type { DirectoryPodcast } from './apple';
 import type { PodrollItem } from './parse-feed';
-import { podcastIndexByGuid } from './podcast-index';
+import { getPodcastIndexLogin, podcastIndexByGuid } from './podcast-index';
 import { fetchShowInfo } from './sync';
 
 /**
@@ -61,7 +61,17 @@ type Known = {
   checked_at: number;
 };
 
-async function lookUp(db: SQLiteDatabase, pick: Pick): Promise<Known> {
+async function lookUp(db: SQLiteDatabase, pick: Pick, hasPodcastIndex: boolean): Promise<Known> {
+  if (!pick.item.feedUrl && !hasPodcastIndex) {
+    return {
+      key: pick.key,
+      feed_url: null,
+      title: null,
+      author: null,
+      artwork_url: null,
+      checked_at: 0,
+    };
+  }
   let found: Omit<Known, 'key' | 'checked_at'> = {
     feed_url: null,
     title: null,
@@ -117,8 +127,10 @@ export async function recommendedShows(db: SQLiteDatabase): Promise<Recommendati
   const known = new Map(
     (await db.getAllAsync<Known>('SELECT * FROM podroll_show')).map((k) => [k.key, k]),
   );
+  const hasPodcastIndex = !!(await getPodcastIndexLogin());
   const stale = picks
     .filter((p) => {
+      if (!p.item.feedUrl && !hasPodcastIndex) return false;
       const k = known.get(p.key);
       return !k || Date.now() - k.checked_at > KEEP_MS;
     })
@@ -128,7 +140,7 @@ export async function recommendedShows(db: SQLiteDatabase): Promise<Recommendati
   const worker = async () => {
     while (next < stale.length) {
       const pick = stale[next++];
-      known.set(pick.key, await lookUp(db, pick));
+      known.set(pick.key, await lookUp(db, pick, hasPodcastIndex));
     }
   };
   await Promise.all([worker(), worker(), worker()]);

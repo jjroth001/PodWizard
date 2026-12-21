@@ -36,11 +36,11 @@ Every Pocket Casts feature below ships free in this app, except the server-only 
 | Up Next queue | Free | Yes | |
 | Variable speed 0.5x–3x | Free | Yes | Global + per-podcast |
 | Trim silence | Free | Yes | Media3 `setSkipSilenceEnabled` |
-| Volume boost | Free | Yes | Android `LoudnessEnhancer` + compressor |
+| Volume boost | Free | Yes | Android `LoudnessEnhancer` |
 | Skip intro / outro per podcast, custom skip intervals | Free | Yes | Also the first layer of ad skipping |
-| Sleep timer (time, end of episode, end of chapter) | Free | Yes | Shake to extend |
-| Chapters (MP3 ID3, M4A, Podcasting 2.0 JSON) with artwork | Free | Yes | |
-| Video podcasts, audio/video toggle, full-screen player | Free | Yes | Media3 handles both |
+| Sleep timer (time, end of episode) | Free | Yes | Fade-out + shake to extend |
+| Chapters (MP3 ID3, Podcasting 2.0 JSON) with artwork | Free | Yes | |
+| Video podcasts, full-screen player, Picture-in-Picture | Free | Yes | Media3 handles both |
 | Streaming, auto-download, storage management | Free | Yes | WorkManager downloads, Wi-Fi/charging rules |
 | New-episode notifications | Free | Yes | Device-side refresh (see Replaced) |
 | Archive, star, mark played, episode filters | Free | Yes | |
@@ -57,12 +57,12 @@ Every Pocket Casts feature below ships free in this app, except the server-only 
 | Preselect Chapters (skip unwanted chapters) | Plus | Yes | |
 | Up Next Shuffle | Plus | Yes | |
 | Wear OS app, watch-speaker playback | Plus | Dropped | Phone link requires Google Play services |
-| Extra themes and app icons | Plus / Patron | Yes | Android activity-alias icons |
+| Extra themes | Plus / Patron | Yes | Paper, Dusk, Midnight (all free); alternate app icons out of scope |
 | Generated transcripts | Plus | Yes | On-device Whisper, opt-in |
 | Smart Bookmarks (AI title + transcript passage) | Plus | Yes | Passage from local transcript; title from heuristic or small on-device model |
 | Cross-device sync (subs, positions, queue, history) | Free account | Replaced | Local only; JSON backup/restore |
 | Server-side refresh for new episodes | Free account | Replaced | WorkManager periodic refresh on device |
-| Cloud file storage (20GB Plus / 100GB Patron) | Plus / Patron | Replaced | Local files only: play any audio/video file from device storage |
+| Cloud file storage (20GB Plus / 100GB Patron) | Plus / Patron | Dropped | Out of scope (RSS podcast episodes only) |
 | Web player, Mac/Windows apps | Free | Dropped | Out of platform scope |
 | Early access, supporter badge, Slumber Studios content | Patron / Plus | Dropped | Business perks, no feature content |
 | Automatic ad skipping | Not offered | Added | [Pocket Casts has declined to build it](https://forums.pocketcasts.com/forums/topic/automatic-ad-skipping/); this app adds it |
@@ -81,7 +81,7 @@ The React Native layer owns UI, library data and rules; one native Kotlin module
 | Audio/video engine | Custom Expo module `player-core` on AndroidX Media3 (ExoPlayer + `MediaLibraryService`) | Apache-2.0; skip silence, speed, Android Auto browse tree |
 | Expo Go fallback | `expo-audio` | Basic playback when `player-core` isn't present |
 | Volume boost | `android.media.audiofx.LoudnessEnhancer` on the player's audio session | Built into Android |
-| Feed parsing | `fast-xml-parser` in JS, or Kotlin in the refresh worker | Must read Podcasting 2.0 tags: `transcript`, `chapters`, `person`, `funding`, `guid` |
+| Feed parsing | `fast-xml-parser` in JS, or Kotlin in the refresh worker | Must read Podcasting 2.0 tags: `transcript`, `chapters`, `podroll`, `guid` |
 | Downloads + refresh | WorkManager jobs inside `player-core` | Survives app close; Wi-Fi/charging constraints |
 | Search/discovery | Apple Search API (no key) default; Podcast Index optional | Podcast Index keys can't be safely embedded in a public repo, so users paste their own |
 | Transcription | `whisper.rn` (whisper.cpp) | On-device, opt-in model download |
@@ -98,7 +98,7 @@ The React Native layer owns UI, library data and rules; one native Kotlin module
 
 - Add a podcast by search, pasted RSS URL, Apple Podcasts link (resolve via Apple lookup API to the feed URL), or OPML import.
 - Private/paid feeds: support HTTP basic auth and token-in-URL feeds; store credentials in `expo-secure-store`, never in backups unless the user opts in.
-- Discover tab: Apple top charts by country and category. Podcast Index trending and "value" feeds appear only when the user has added an API key in Settings.
+- Discover tab: Apple top charts by category (using the phone's region). Podcast Index trending feeds and search appear when the user adds a free API key.
 - Folders: user-named, colored, one level deep (matches Pocket Casts). Sort podcasts by name, date added, latest episode, or drag order.
 - Per-podcast settings: speed, trim silence, volume boost, skip first/last N seconds, auto-download, auto-archive rules, notification on/off, episode sort.
 
@@ -106,13 +106,13 @@ The React Native layer owns UI, library data and rules; one native Kotlin module
 
 - Speed 0.5x–3x in 0.1 steps, global default with per-podcast override.
 - Trim silence with two levels (mild/aggressive), shown as "time saved" in stats. Media3 offers one built-in level; the aggressive level needs a custom `AudioProcessor` with a lower threshold.
-- Volume boost: `LoudnessEnhancer` gain plus a light dynamics compressor so quiet guests come up without clipping.
+- Volume boost: `LoudnessEnhancer` gain on the player's audio session.
 - Skip back/forward intervals configurable separately (defaults 10s/30s).
 - Headphone and Bluetooth controls: single press play/pause; double and triple press each mappable to skip forward, skip back, next chapter, or add bookmark.
-- Sleep timer: minutes, end of episode, end of chapter; shake phone in the last minute to add 5 minutes; gentle fade-out over the final 10 seconds.
-- Chapters: read ID3 CHAP frames, M4A chapter atoms, and Podcasting 2.0 JSON chapters (JSON wins when both exist). Chapter artwork replaces cover art while active.
-- Preselect Chapters: per-episode checklist of chapters; unchecked ones are skipped during playback. Not available for local files without chapters.
-- Video: same player, toggle to audio-only (keeps playing in background), full-screen with landscape rotation, picture-in-picture.
+- Sleep timer: minutes or end of episode; shake phone in the last minute to add 5 minutes; gentle fade-out over the final 10 seconds.
+- Chapters: read ID3 CHAP frames and Podcasting 2.0 JSON chapters (JSON wins when both exist). Chapter artwork replaces cover art while active.
+- Preselect Chapters: per-episode checklist of chapters; unchecked ones are skipped during playback.
+- Video: same player, keeps playing audio in background, full-screen with landscape rotation, picture-in-picture.
 
 ### Queue, playlists and filters
 
@@ -153,7 +153,7 @@ Shared rules for all layers: a "Skipped ad · Undo" snackbar on every auto-skip,
 
 ### Android Auto
 
-- Android Auto browse tree: Up Next, Playlists, Folders/Podcasts, Downloads, Bookmarks. Custom actions on the Now Playing screen: skip back, skip forward, speed, bookmark.
+- Android Auto browse tree: Up Next, In progress, New episodes, Downloads, Playlists, Podcasts. Custom actions on the Now Playing screen: skip back, skip forward, speed, bookmark.
 
 ### Appearance
 
@@ -169,7 +169,6 @@ Separate from the theme, so any combination works:
 
 - **Library view:** list (with each show's newest episode), grid of covers, or large grid.
 - **Tint from cover art:** the player and podcast pages take their colour from the artwork. On by default in Midnight, optional in the others.
-- **Alternate app icons** via Android activity aliases.
 
 Theme changes cross-fade; nothing pops.
 

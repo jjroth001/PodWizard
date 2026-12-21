@@ -36,5 +36,19 @@ describe('private feed sign-ins', () => {
     );
     expect(sameSite('https://a.example.co.uk/p.xml', 'https://b.example.co.uk/1.mp3')).toBe(true);
     expect(sameSite('https://a.example.co.uk/p.xml', 'https://other.co.uk/1.mp3')).toBe(false);
+    expect(sameSite('https://feeds.example.org/p.xml', 'http://feeds.example.org/ep1.mp3')).toBe(
+      false,
+    );
+    expect(sameSite('http://feeds.example.org/p.xml', 'https://media.example.org/ep1.mp3')).toBe(
+      true,
+    );
+    expect(sameSite('https://feeds.pod.co/p.xml', 'https://cdn.pod.co/ep1.mp3')).toBe(true);
+    expect(sameSite('https://feeds.box.fm/p.xml', 'https://cdn.box.fm/ep1.mp3')).toBe(true);
+    expect(sameSite('https://alice.libsyn.com/p.xml', 'https://mallory.libsyn.com/ep1.mp3')).toBe(
+      false,
+    );
+    expect(sameSite('https://alice.libsyn.com/p.xml', 'https://cdn.alice.libsyn.com/ep1.mp3')).toBe(
+      true,
+    );
   });
 });

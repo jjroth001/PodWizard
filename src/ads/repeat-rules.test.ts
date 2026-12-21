@@ -10,8 +10,10 @@ describe('repeated-audio ads', () => {
   it('treats the same show’s mid-episode repeats as ads, its start and end as its theme', () => {
     expect(repeatConfidence({ start: 600, end: 630 }, 3600, false)).toBe(0.85);
     expect(repeatConfidence({ start: 3, end: 40 }, 3600, false)).toBe(0.5);
+    expect(repeatConfidence({ start: 20, end: 50 }, 3600, false)).toBe(0.5);
     expect(repeatConfidence({ start: 3560, end: 3595 }, 3600, false)).toBe(0.5);
-    expect(repeatConfidence({ start: 3560, end: 3595 }, null, false)).toBe(0.85);
+    expect(repeatConfidence({ start: 300, end: 330 }, null, false)).toBe(0.85);
+    expect(repeatConfidence({ start: 3560, end: 3595 }, null, false)).toBe(0.75);
   });
 
   it('joins overlapping and touching findings', () => {

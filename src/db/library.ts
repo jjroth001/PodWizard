@@ -21,6 +21,8 @@ export type PodcastRow = {
   last_modified: string | null;
   last_refreshed: number | null;
   refresh_error: string | null;
+  categories?: string | null;
+  podroll_json?: string | null;
 };
 
 export type LibraryPodcast = PodcastRow & {
@@ -84,7 +86,7 @@ export const EPISODE_LIST_SELECT = episodeSelect('NULL');
 
 const NEW_COUNT = `
   (SELECT COUNT(*) FROM episode e LEFT JOIN episode_state s ON s.episode_id = e.id
-   WHERE e.podcast_id = p.id AND COALESCE(e.pub_date, 0) >= p.new_since
+   WHERE e.podcast_id = p.id AND (p.new_since <= 0 OR e.pub_date >= p.new_since)
      AND COALESCE(s.played, 0) = 0 AND COALESCE(s.archived, 0) = 0)`;
 
 /**
@@ -179,7 +181,7 @@ export async function listKeptArtwork(db: SQLiteDatabase, nowPlayingId: number |
 export async function listNewReleases(db: SQLiteDatabase, limit = 100) {
   return db.getAllAsync<EpisodeItem>(
     `${EPISODE_LIST_SELECT}
-     WHERE p.subscribed = 1 AND COALESCE(e.pub_date, 0) >= p.new_since
+     WHERE p.subscribed = 1 AND (p.new_since <= 0 OR e.pub_date >= p.new_since)
        AND COALESCE(s.played, 0) = 0 AND COALESCE(s.archived, 0) = 0
      ORDER BY e.pub_date DESC LIMIT ?`,
     limit,
@@ -214,18 +216,26 @@ export async function listStarred(db: SQLiteDatabase) {
 // --- Writes -------------------------------------------------------------------
 
 let writeQueue: Promise<unknown> = Promise.resolve();
+const inTx = new WeakSet<SQLiteDatabase>();
 
 /**
  * Runs `work` in a transaction, one at a time. expo-sqlite allows only one transaction per
  * connection, so two overlapping ones (an OPML import saves several feeds at once) would fail
- * with "cannot start a transaction within a transaction".
+ * with "cannot start a transaction within a transaction". Nested calls on the same `db` join
+ * the open transaction directly instead of deadlocking the queue.
  */
 export function inTransaction<T>(db: SQLiteDatabase, work: () => Promise<T>): Promise<T> {
+  if (inTx.has(db)) return work();
   const run = writeQueue.then(async () => {
     let result!: T;
-    await db.withTransactionAsync(async () => {
-      result = await work();
-    });
+    inTx.add(db);
+    try {
+      await db.withTransactionAsync(async () => {
+        result = await work();
+      });
+    } finally {
+      inTx.delete(db);
+    }
     return result;
   });
   writeQueue = run.catch(() => undefined);
@@ -448,29 +458,9 @@ export async function markRefreshed(
   }
 }
 
-async function upsertState(
-  db: SQLiteDatabase,
-  episodeId: number,
-  set: string,
-  ...values: unknown[]
-) {
-  await db.runAsync(
-    `INSERT INTO episode_state (episode_id, updated_at) VALUES (?, ?)
-     ON CONFLICT (episode_id) DO NOTHING`,
-    episodeId,
-    Date.now(),
-  );
-  await db.runAsync(
-    `UPDATE episode_state SET ${set}, updated_at = ? WHERE episode_id = ?`,
-    ...(values as (string | number | null)[]),
-    Date.now(),
-    episodeId,
-  );
-}
-
 /**
- * The same, without counting as listening: `updated_at` (when you last listened, which orders
- * "In progress" and "Recently played") stays as it was.
+ * Updates listening state without counting as listening: `updated_at` (when you last listened,
+ * which orders "In progress" and "Recently played") stays as it was on existing rows.
  */
 async function upsertFlag(db: SQLiteDatabase, episodeId: number, column: string, value: number) {
   await db.runAsync(
@@ -482,17 +472,26 @@ async function upsertFlag(db: SQLiteDatabase, episodeId: number, column: string,
   );
 }
 
-export function savePosition(db: SQLiteDatabase, episodeId: number, positionS: number) {
-  return upsertState(db, episodeId, 'position_s = ?', positionS);
+export async function savePosition(db: SQLiteDatabase, episodeId: number, positionS: number) {
+  await db.runAsync(
+    `INSERT INTO episode_state (episode_id, position_s, updated_at) VALUES (?, ?, ?)
+     ON CONFLICT (episode_id) DO UPDATE SET position_s = excluded.position_s, updated_at = excluded.updated_at`,
+    episodeId,
+    positionS,
+    Date.now(),
+  );
 }
 
-export function setPlayed(db: SQLiteDatabase, episodeId: number, played: boolean) {
-  return upsertState(
-    db,
+export async function setPlayed(db: SQLiteDatabase, episodeId: number, played: boolean) {
+  const now = Date.now();
+  await db.runAsync(
+    `INSERT INTO episode_state (episode_id, played, played_at, position_s, updated_at) VALUES (?, ?, ?, 0, ?)
+     ON CONFLICT (episode_id) DO UPDATE SET
+       played = excluded.played, played_at = excluded.played_at, position_s = 0, updated_at = excluded.updated_at`,
     episodeId,
-    'played = ?, played_at = ?, position_s = 0',
     played ? 1 : 0,
-    played ? Date.now() : null,
+    played ? now : null,
+    now,
   );
 }
 
@@ -504,10 +503,12 @@ export function setArchived(db: SQLiteDatabase, episodeId: number, archived: boo
   return upsertFlag(db, episodeId, 'archived', archived ? 1 : 0);
 }
 
-/** Marks every episode of a podcast played (the "new" badge clears). */
+/** Clears a podcast's "new" badge by advancing `new_since` past now. */
 export async function markAllPlayed(db: SQLiteDatabase, podcastId: number) {
   await db.runAsync('UPDATE podcast SET new_since = ? WHERE id = ?', Date.now() + 1, podcastId);
 }
+
+export const clearNewCount = markAllPlayed;
 
 // --- Per-podcast settings ------------------------------------------------------------
 
@@ -567,13 +568,10 @@ export async function setPodcastSetting<K extends keyof PodcastSettings>(
   if (!PODCAST_SETTING_KEYS.includes(key))
     throw new Error(`Unknown podcast setting: ${String(key)}`);
   await db.runAsync(
-    'INSERT INTO podcast_settings (podcast_id) VALUES (?) ON CONFLICT (podcast_id) DO NOTHING',
+    `INSERT INTO podcast_settings (podcast_id, ${key}) VALUES (?, ?)
+     ON CONFLICT (podcast_id) DO UPDATE SET ${key} = excluded.${key}`,
     podcastId,
-  );
-  await db.runAsync(
-    `UPDATE podcast_settings SET ${key} = ? WHERE podcast_id = ?`,
     value,
-    podcastId,
   );
 }
 
@@ -583,17 +581,41 @@ export async function setPodcastSetting<K extends keyof PodcastSettings>(
 export const queueListeners = new Set<(db: SQLiteDatabase, episodeId: number) => void>();
 
 export async function queueEpisode(db: SQLiteDatabase, episodeId: number, where: 'next' | 'last') {
-  const edge = await db.getFirstAsync<{ lo: number | null; hi: number | null }>(
-    'SELECT MIN(position) AS lo, MAX(position) AS hi FROM queue_item',
-  );
-  const position = where === 'next' ? (edge?.lo ?? 1) - 1 : (edge?.hi ?? 0) + 1;
   await db.runAsync(
-    `INSERT INTO queue_item (episode_id, position) VALUES (?, ?)
+    `INSERT INTO queue_item (episode_id, position)
+     VALUES (?, COALESCE((SELECT ${where === 'next' ? 'MIN(position) - 1' : 'MAX(position) + 1'} FROM queue_item), ${where === 'next' ? 0 : 1}))
      ON CONFLICT (episode_id) DO UPDATE SET position = excluded.position`,
     episodeId,
-    position,
   );
   queueListeners.forEach((l) => l(db, episodeId));
+}
+
+/** Queues multiple episodes in one transaction (optionally replacing the current queue). */
+export async function queueEpisodes(
+  db: SQLiteDatabase,
+  episodeIds: number[],
+  replace = false,
+): Promise<void> {
+  if (!replace && episodeIds.length === 0) return;
+  await inTransaction(db, async () => {
+    if (replace) await db.runAsync('DELETE FROM queue_item');
+    if (episodeIds.length === 0) return;
+    const edge = await db.getFirstAsync<{ hi: number | null }>(
+      'SELECT MAX(position) AS hi FROM queue_item',
+    );
+    let pos = (edge?.hi ?? 0) + 1;
+    for (const id of episodeIds) {
+      await db.runAsync(
+        `INSERT INTO queue_item (episode_id, position) VALUES (?, ?)
+         ON CONFLICT (episode_id) DO UPDATE SET position = excluded.position`,
+        id,
+        pos++,
+      );
+    }
+  });
+  for (const id of episodeIds) {
+    queueListeners.forEach((l) => l(db, id));
+  }
 }
 
 /**

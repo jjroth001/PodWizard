@@ -3,12 +3,20 @@ import type { Cue } from './passages';
 /** Transcripts as files people can keep: plain text with timestamps, or SRT subtitles. */
 
 function stamp(seconds: number, srt = false): string {
+  const pad = (n: number, w = 2) => String(n).padStart(w, '0');
+  if (srt) {
+    const totalMs = Math.max(0, Math.round(seconds * 1000));
+    const ms = totalMs % 1000;
+    const totalS = Math.floor(totalMs / 1000);
+    const h = Math.floor(totalS / 3600);
+    const m = Math.floor((totalS % 3600) / 60);
+    const s = totalS % 60;
+    return `${pad(h)}:${pad(m)}:${pad(s)},${pad(ms, 3)}`;
+  }
   const total = Math.max(0, seconds);
   const h = Math.floor(total / 3600);
   const m = Math.floor((total % 3600) / 60);
   const s = Math.floor(total % 60);
-  const pad = (n: number, w = 2) => String(n).padStart(w, '0');
-  if (srt) return `${pad(h)}:${pad(m)}:${pad(s)},${pad(Math.round((total % 1) * 1000), 3)}`;
   return h ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
 }
 

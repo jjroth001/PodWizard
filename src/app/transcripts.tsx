@@ -42,6 +42,16 @@ export default function TranscriptsScreen() {
       ),
     ).data ?? [];
 
+  const runExport = (work: () => Promise<void>) => {
+    void (async () => {
+      try {
+        await work();
+      } catch (e) {
+        Alert.alert('Export failed', e instanceof Error ? e.message : 'Something went wrong.');
+      }
+    })();
+  };
+
   const menu = (item: Item) =>
     showSheet({
       title: item.title,
@@ -54,7 +64,7 @@ export default function TranscriptsScreen() {
         {
           label: 'Export',
           icon: 'export',
-          onPress: () => void shareTranscript(db, item.episode_id),
+          onPress: () => runExport(() => shareTranscript(db, item.episode_id)),
         },
         ...(item.source === 'generated'
           ? [
@@ -99,7 +109,7 @@ export default function TranscriptsScreen() {
           <IconButton
             icon="export"
             label="Export all transcripts"
-            onPress={() => void shareAllTranscripts(db)}
+            onPress={() => runExport(() => shareAllTranscripts(db))}
           />
         ) : undefined
       }>
@@ -165,7 +175,7 @@ export default function TranscriptsScreen() {
         ListEmptyComponent={
           <Txt secondary style={styles.empty}>
             No transcripts yet. They appear here when an episode comes with one from the publisher,
-            or when Pod Wizard makes one on your phone (Settings → Generated transcripts).
+            or when Pod Wizard makes one on your phone (Settings → Transcripts & bookmarks).
           </Txt>
         }
       />

@@ -13,8 +13,8 @@ import android.view.KeyEvent
 internal object HeadsetButtons {
   private const val WINDOW_MS = 450L
 
-  var doubleAction = "skipForward"
-  var tripleAction = "skipBack"
+  @Volatile var doubleAction = "skipForward"
+  @Volatile var tripleAction = "skipBack"
 
   private var presses = 0
   private val handler = Handler(Looper.getMainLooper())
@@ -36,6 +36,18 @@ internal object HeadsetButtons {
       } else {
         @Suppress("DEPRECATION") intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT)
       } ?: return false
+    if (event.keyCode == KeyEvent.KEYCODE_MEDIA_PLAY) {
+      if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+        PlayerCore.current()?.play()
+      }
+      return true
+    }
+    if (event.keyCode == KeyEvent.KEYCODE_MEDIA_PAUSE) {
+      if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+        PlayerCore.current()?.pause()
+      }
+      return true
+    }
     if (event.keyCode != KeyEvent.KEYCODE_HEADSETHOOK && event.keyCode != KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) {
       return false
     }
@@ -58,8 +70,9 @@ internal object HeadsetButtons {
       "skipForward" -> player.seekForward()
       "skipBack" -> player.seekBack()
       "playPause" -> togglePlay()
+      "bookmark" -> PlayerCore.bookmarkFromOutsideApp()
       "none" -> Unit
-      // Chapters and bookmarks live in the app's library.
+      // Chapters live in the app's library.
       else -> PlayerCore.listener?.onHeadsetAction(action)
     }
   }

@@ -10,7 +10,18 @@ import type { PlayerState } from './engine';
 
 type Pending = { listened: number; speed: number; silence: number; skip: number };
 
-let current: { id: number; wall: number; pos: number } | null = null;
+export type MeasurePoint = {
+  wall: number;
+  pos: number;
+  skippedSilenceMs?: number | null;
+};
+
+let current: {
+  id: number;
+  wall: number;
+  pos: number;
+  prevSkippedSilenceMs: number | null;
+} | null = null;
 const pending = new Map<number, Pending>();
 let lastFlush = 0;
 
@@ -22,8 +33,8 @@ const bucket = (id: number) => {
 
 /** Pure: what one player update adds, given the previous one. Exported for tests. */
 export function measure(
-  prev: { wall: number; pos: number },
-  now: { wall: number; pos: number },
+  prev: MeasurePoint,
+  now: MeasurePoint,
   speed: number,
   trimming: boolean,
 ): Pending {
@@ -32,9 +43,16 @@ export function measure(
   // Updates come about twice a second; a longer gap means a pause or a stall, not listening.
   if (wall <= 0 || wall > 5) return { listened: 0, speed: 0, silence: 0, skip: 0 };
   const expected = wall * speed;
-  // Media running well ahead of the clock is a seek or skip (counted elsewhere), not silence.
-  const extra = media - expected;
-  const silence = trimming && extra > 0 && extra < wall * 2 ? extra : 0;
+  let silence = 0;
+  if (typeof now.skippedSilenceMs === 'number') {
+    const deltaMs =
+      prev.skippedSilenceMs != null ? now.skippedSilenceMs - prev.skippedSilenceMs : 0;
+    silence = deltaMs > 0 && deltaMs < 60_000 ? deltaMs / 1000 : 0;
+  } else {
+    // Media running well ahead of the clock is a seek or skip (counted elsewhere), not silence.
+    const extra = media - expected;
+    silence = trimming && extra > 0 && extra < wall * 2 ? extra : 0;
+  }
   return { listened: wall, speed: Math.max(0, expected - wall), silence, skip: 0 };
 }
 
@@ -44,15 +62,34 @@ export function trackState(state: PlayerState) {
     current = null;
     return;
   }
-  const now = { wall: Date.now(), pos: state.positionMs / 1000 };
+  const now = {
+    wall: Date.now(),
+    pos: state.positionMs / 1000,
+    skippedSilenceMs: state.skippedSilenceMs,
+  };
   if (current?.id === id) {
-    const m = measure(current, now, state.speed, state.trimSilence !== 'off');
+    const m = measure(
+      {
+        wall: current.wall,
+        pos: current.pos,
+        skippedSilenceMs: current.prevSkippedSilenceMs,
+      },
+      now,
+      state.speed,
+      state.trimSilence !== 'off',
+    );
     const b = bucket(id);
     b.listened += m.listened;
     b.speed += m.speed;
     b.silence += m.silence;
   }
-  current = { id, ...now };
+  current = {
+    id,
+    wall: now.wall,
+    pos: now.pos,
+    prevSkippedSilenceMs:
+      typeof state.skippedSilenceMs === 'number' ? state.skippedSilenceMs : null,
+  };
 }
 
 /** Time jumped over by a skip rule (intro, outro, chapter, ad). */
@@ -61,9 +98,10 @@ export function trackSkip(episodeId: number, seconds: number) {
   if (current?.id === episodeId) current = null; // the jump isn't listening time
 }
 
-function startOfDay(t: number) {
+function startOfDay(t: number, daysBack = 0) {
   const d = new Date(t);
   d.setHours(0, 0, 0, 0);
+  if (daysBack > 0) d.setDate(d.getDate() - daysBack);
   return d.getTime();
 }
 
@@ -119,7 +157,8 @@ export async function loadStats(
   db: SQLiteDatabase,
   sinceDays: number | null,
 ): Promise<StatsSummary> {
-  const since = sinceDays == null ? 0 : startOfDay(Date.now()) - (sinceDays - 1) * 86_400_000;
+  const now = Date.now();
+  const since = sinceDays == null ? 0 : startOfDay(now, sinceDays - 1);
   const totals = await db.getFirstAsync<{
     l: number | null;
     sp: number | null;
@@ -133,7 +172,7 @@ export async function loadStats(
   const days = await db.getAllAsync<{ day: number; listened: number }>(
     `SELECT started_at AS day, SUM(listened_s) AS listened FROM listen_event
      WHERE started_at >= ? GROUP BY started_at ORDER BY started_at`,
-    startOfDay(Date.now()) - 13 * 86_400_000,
+    startOfDay(now, 13),
   );
   const top = await db.getAllAsync<{ title: string; artwork: string | null; listened: number }>(
     `SELECT p.title, p.artwork_url AS artwork, SUM(l.listened_s) AS listened

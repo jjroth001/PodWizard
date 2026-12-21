@@ -14,6 +14,7 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import androidx.annotation.OptIn
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
@@ -117,13 +118,19 @@ class PlayerCoreModule : Module() {
         downloads = WorkManager.getInstance(context).getWorkInfosByTagLiveData(Downloads.TAG).also {
           it.observeForever(downloadObserver)
         }
+        if (PlayerCore.current()?.isPlaying == true) {
+          handler.removeCallbacks(progressTicker)
+          handler.post(progressTicker)
+          connectService()
+        }
       }
     }
 
     OnDestroy {
+      PlayerCore.syncActive = false
+      if (PlayerCore.listener === listener) PlayerCore.listener = null
+      handler.removeCallbacks(progressTicker)
       handler.post {
-        handler.removeCallbacks(progressTicker)
-        if (PlayerCore.listener === listener) PlayerCore.listener = null
         controller?.let { MediaController.releaseFuture(it) }
         controller = null
         downloads?.removeObserver(downloadObserver)
@@ -150,7 +157,11 @@ class PlayerCoreModule : Module() {
       .runOnQueue(Queues.MAIN)
 
     AsyncFunction("play") {
-      PlayerCore.player(context).play()
+      val p = PlayerCore.player(context)
+      if (p.playbackState == Player.STATE_IDLE && p.currentMediaItem != null) {
+        p.prepare()
+      }
+      p.play()
       connectService()
     }
       .runOnQueue(Queues.MAIN)
@@ -197,7 +208,24 @@ class PlayerCoreModule : Module() {
       .runOnQueue(Queues.MAIN)
 
     /** Shaking the phone in the sleep timer's last minute adds five minutes. */
-    Function("setShakeToExtend") { enabled: Boolean -> ShakeToExtend.enabled = enabled }
+    Function("setShakeToExtend") { enabled: Boolean ->
+      ShakeToExtend.enabled = enabled
+      if (!enabled) ShakeToExtend.stop()
+    }
+
+    /** Tells native whether the app's UI sync loop is actively listening. */
+    Function("setPlayerSyncActive") { active: Boolean ->
+      PlayerCore.syncActive = active
+      if (active) {
+        handler.post {
+          if (PlayerCore.syncActive && PlayerCore.current()?.isPlaying == true) {
+            handler.removeCallbacks(progressTicker)
+            handler.post(progressTicker)
+            connectService()
+          }
+        }
+      }
+    }
 
     /** What double and triple presses of a headset button do. */
     Function("setHeadsetActions") { double: String, triple: String ->
@@ -254,6 +282,10 @@ class PlayerCoreModule : Module() {
     Function("setHostAuthorization") { host: String, authorization: String ->
       HostAuth.put(host, authorization)
     }
+
+    Function("removeHostAuthorization") { host: String -> HostAuth.remove(host) }
+
+    Function("clearHostAuthorizations") { HostAuth.clear() }
 
     Function("deleteDownload") { key: String -> Downloads.delete(context, key) }
 
@@ -351,6 +383,11 @@ class PlayerCoreModule : Module() {
 
     /** Converts a downloaded episode to 16 kHz mono WAV for whisper.cpp; resolves with its path. */
     AsyncFunction("decodeForSpeech") { source: String ->
+      val cutoff = System.currentTimeMillis() - 3_600_000L
+      context.cacheDir.listFiles { f ->
+        f.name.startsWith("speech-") && f.name.endsWith(".wav") && f.lastModified() < cutoff
+      }?.forEach { it.delete() }
+      SpeechAudio.cancelled = false
       val out = java.io.File(context.cacheDir, "speech-${System.currentTimeMillis()}.wav")
       try {
         SpeechAudio.decodeToWav(source, out) { p -> sendEvent("onSpeechProgress", mapOf("progress" to p)) }
@@ -360,6 +397,8 @@ class PlayerCoreModule : Module() {
         throw e
       }
     }
+
+    AsyncFunction("cancelDecodeForSpeech") { SpeechAudio.cancelled = true }
 
     /** A small saved copy of a cover (content:// address) for lists, the car and the notification. */
     Function("artworkThumbnail") { url: String -> Artwork.uriFor(context, url)?.toString() }
@@ -389,7 +428,15 @@ class PlayerCoreModule : Module() {
     /** Feeds fetched in the background, for the app to parse and save. */
     Function("readInbox") { Background.readInbox(context) }
 
+    Function("listInboxIds") { Background.listInboxIds(context) }
+
+    Function("readInboxItem") { podcastId: Double -> Background.readInboxItem(context, podcastId.toLong()) }
+
     Function("clearInbox") { podcastId: Double -> Background.clearInbox(context, podcastId.toLong()) }
+
+    Function("setAutoTranscribeAlways") { always: Boolean ->
+      BackgroundTranscribe.setAutoTranscribeAlways(context, always)
+    }
   }
 
   private val powerReceiver =
@@ -403,10 +450,15 @@ class PlayerCoreModule : Module() {
   private val lastSent = HashMap<String, String>()
 
   private val downloadObserver = Observer<List<WorkInfo>> { infos ->
+    val activeKeys = infos
+      .filter { !it.state.isFinished }
+      .mapNotNull { it.tags.firstOrNull { t -> t.startsWith("key:") }?.removePrefix("key:") }
+      .toSet()
     for (info in infos) {
       val event = downloadEvent(info) ?: continue
-      val signature = "${event["state"]}:${event["progress"]}:${event["written"]}"
       val key = event["key"] as String
+      if (info.state.isFinished && key in activeKeys) continue
+      val signature = "${event["state"]}:${event["progress"]}:${event["written"]}"
       if (lastSent[key] == signature) continue
       lastSent[key] = signature
       sendEvent("onDownload", event)
@@ -434,7 +486,14 @@ class PlayerCoreModule : Module() {
   }
 
   private fun connectService() {
-    if (controller != null) return
+    val existing = controller
+    if (existing != null) {
+      val stillActive =
+        !existing.isDone || runCatching { existing.get().isConnected }.getOrDefault(false)
+      if (stillActive) return
+      MediaController.releaseFuture(existing)
+      controller = null
+    }
     val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
     controller = MediaController.Builder(context, token).buildAsync()
   }

@@ -11,7 +11,7 @@ import { showPrompt, showSheet } from '@/components/sheet';
 import { SubScreen } from '@/components/sub-screen';
 import { useTabBarSpace } from '@/components/tab-bar';
 import { Txt } from '@/components/text';
-import { queueEpisode, type EpisodeItem } from '@/db/library';
+import { queueEpisodes, type EpisodeItem } from '@/db/library';
 import {
   deletePlaylist,
   getPlaylist,
@@ -48,8 +48,12 @@ export default function PlaylistScreen() {
   /** Plays the first episode and lines the rest up after it in Up Next. */
   const playAll = async () => {
     if (!episodes.length) return;
-    for (const e of [...episodes.slice(1)].reverse()) await queueEpisode(db, e.id, 'next');
-    await playEpisode(db, episodes[0].id);
+    const [first, ...rest] = episodes;
+    await queueEpisodes(
+      db,
+      rest.map((e) => e.id),
+    );
+    await playEpisode(db, first.id);
   };
 
   const menu = () =>
@@ -76,7 +80,10 @@ export default function PlaylistScreen() {
           label: 'Add all to Up Next',
           icon: 'queue',
           onPress: async () => {
-            for (const e of episodes) await queueEpisode(db, e.id, 'last');
+            await queueEpisodes(
+              db,
+              episodes.map((e) => e.id),
+            );
           },
         },
         {

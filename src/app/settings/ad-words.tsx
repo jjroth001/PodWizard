@@ -1,5 +1,5 @@
 import { useLocalSearchParams } from 'expo-router';
-import { Fragment, useState } from 'react';
+import { Fragment, useRef, useState } from 'react';
 import { Pressable, StyleSheet, TextInput, View } from 'react-native';
 
 import { Button } from '@/components/controls';
@@ -13,6 +13,7 @@ import {
   useSettingsEditor,
 } from '@/components/settings-ui';
 import { Txt } from '@/components/text';
+import { getSettings } from '@/db/settings';
 import { refreshSkipRules } from '@/player/controller';
 import { setChapterWords } from '@/player/chapters';
 import { setAdPhrases } from '@/transcripts/transcripts';
@@ -45,23 +46,34 @@ export default function AdWordsSettings() {
   const words = kind === 'chapters' ? s.adKeywords : s.adPhrases;
   const [draft, setDraft] = useState('');
   const [saving, setSaving] = useState(false);
+  const writeQueue = useRef(Promise.resolve());
 
-  const save = async (next: string[]) => {
-    setSaving(true);
-    try {
-      if (kind === 'chapters') await setChapterWords(db, next);
-      else await setAdPhrases(db, next);
-      await refreshSkipRules(db);
-    } finally {
-      setSaving(false);
-    }
+  const mutateWords = (transform: (current: string[]) => string[] | null) => {
+    writeQueue.current = writeQueue.current
+      .then(async () => {
+        setSaving(true);
+        try {
+          const latest = await getSettings(db);
+          const current = kind === 'chapters' ? latest.adKeywords : latest.adPhrases;
+          const next = transform(current);
+          if (!next) return;
+          if (kind === 'chapters') await setChapterWords(db, next);
+          else await setAdPhrases(db, next);
+          await refreshSkipRules(db);
+        } finally {
+          setSaving(false);
+        }
+      })
+      .catch(() => {});
   };
 
   const add = () => {
     const word = draft.trim();
     setDraft('');
-    if (!word || words.some((w) => w.toLowerCase() === word.toLowerCase())) return;
-    void save([...words, word]);
+    if (!word) return;
+    mutateWords((current) =>
+      current.some((w) => w.toLowerCase() === word.toLowerCase()) ? null : [...current, word],
+    );
   };
 
   return (
@@ -91,10 +103,10 @@ export default function AdWordsSettings() {
               {i > 0 && <RowDivider />}
               <Row label={w}>
                 <Pressable
-                  onPress={() => void save(words.filter((x) => x !== w))}
+                  onPress={() => mutateWords((current) => current.filter((x) => x !== w))}
                   accessibilityRole="button"
                   accessibilityLabel={`Remove ${w}`}
-                  hitSlop={10}>
+                  style={styles.removeButton}>
                   <Icon name="x" size={18} color={theme.textSecondary} duotone={false} />
                 </Pressable>
               </Row>
@@ -119,6 +131,7 @@ const styles = StyleSheet.create({
     marginBottom: Spacing.three,
   },
   empty: { padding: Spacing.three },
+  removeButton: { minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
   input: {
     flex: 1,
     borderRadius: Radius.medium,

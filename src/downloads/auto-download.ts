@@ -101,7 +101,8 @@ export async function runAutoDownloads(db: SQLiteDatabase) {
            OR e.id = ? OR s.starred = 1 OR (s.position_s > 0 AND s.played = 0)
          ) AS keep
        FROM episode e JOIN episode_state s ON s.episode_id = e.id
-       WHERE e.podcast_id = ? AND s.auto_downloaded = 1 AND s.download_status IS NOT NULL
+       WHERE e.podcast_id = ? AND s.auto_downloaded = 1
+         AND (s.local_path IS NOT NULL OR s.download_status IN ('queued', 'downloading'))
        ORDER BY e.pub_date DESC`,
       settings.nowPlaying ?? -1,
       p.id,
@@ -112,6 +113,25 @@ export async function runAutoDownloads(db: SQLiteDatabase) {
       wanted,
     );
     for (const id of remove) await removeDownload(db, id);
+  }
+
+  // Clean up automatic downloads from podcasts not in `chosen` once nothing keeps them.
+  const chosenIds = new Set(chosen.map((p) => p.id));
+  const leftovers = await db.getAllAsync<{ id: number; podcast_id: number }>(
+    `SELECT e.id, e.podcast_id
+     FROM episode e JOIN episode_state s ON s.episode_id = e.id
+     WHERE s.auto_downloaded = 1
+       AND (s.local_path IS NOT NULL OR s.download_status IN ('queued', 'downloading'))
+       AND NOT EXISTS (SELECT 1 FROM queue_item q WHERE q.episode_id = e.id)
+       AND e.id != ?
+       AND s.starred = 0
+       AND NOT (s.position_s > 0 AND s.played = 0)`,
+    settings.nowPlaying ?? -1,
+  );
+  for (const row of leftovers) {
+    if (!chosenIds.has(row.podcast_id) && !wanted.has(row.id)) {
+      await removeDownload(db, row.id);
+    }
   }
 }
 
@@ -164,6 +184,11 @@ export async function stopAllDownloads(db: SQLiteDatabase): Promise<number> {
 
 /** Forgets failed downloads, so they stop showing an error. */
 export async function clearDownloadErrors(db: SQLiteDatabase): Promise<number> {
+  const rows = await db.getAllAsync<{ podcast_id: number; guid: string }>(
+    `SELECT e.podcast_id, e.guid FROM episode e JOIN episode_state s ON s.episode_id = e.id
+     WHERE s.download_status = 'failed'`,
+  );
+  for (const r of rows) PlayerCore?.deleteDownload(keyFor(r));
   const result = await db.runAsync(
     `UPDATE episode_state SET download_status = NULL WHERE download_status = 'failed'`,
   );

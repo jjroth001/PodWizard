@@ -24,7 +24,14 @@ export function SubScreen({
     <View style={styles.flex}>
       <Background />
       <View style={[styles.bar, { paddingTop: insets.top + Spacing.two }]}>
-        <IconButton icon="caret-left" label="Back" onPress={() => router.back()} />
+        <IconButton
+          icon="caret-left"
+          label="Back"
+          onPress={() => {
+            if (router.canGoBack()) router.back();
+            else router.replace('/');
+          }}
+        />
         <Txt variant="heading" style={styles.title} numberOfLines={1} accessibilityRole="header">
           {title}
         </Txt>

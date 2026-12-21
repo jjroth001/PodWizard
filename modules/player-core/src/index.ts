@@ -16,6 +16,8 @@ export type PlayerState = {
   volumeBoost: boolean;
   /** Time until the sleep timer pauses playback, or null when it's off. */
   sleepRemainingMs: number | null;
+  /** Total milliseconds of silence skipped by Trim Silence across the current player session. */
+  skippedSilenceMs?: number;
 };
 
 export type LoadItem = {
@@ -120,6 +122,10 @@ declare class PlayerCoreModule extends NativeModule<PlayerCoreEvents> {
   enterPictureInPicture(): Promise<boolean>;
   /** Signs in to a private feed's host for playback and downloads (kept in memory only). */
   setHostAuthorization(host: string, authorization: string): void;
+  removeHostAuthorization(host: string): void;
+  clearHostAuthorizations(): void;
+  /** Tells native whether the app's UI sync loop is actively listening. */
+  setPlayerSyncActive(active: boolean): void;
   deleteDownload(key: string): void;
   listDownloads(): { key: string; uri: string; bytes: number }[];
   activeDownloads(): Promise<DownloadEvent[]>;
@@ -170,6 +176,8 @@ declare class PlayerCoreModule extends NativeModule<PlayerCoreEvents> {
   requestIgnoreBatteryOptimizations(): void;
   /** Converts a downloaded episode to 16 kHz mono WAV for speech recognition; resolves with its path. */
   decodeForSpeech(source: string): Promise<string>;
+  /** Cancels an in-progress decodeForSpeech WAV conversion. */
+  cancelDecodeForSpeech(): Promise<void>;
 
   /** "#RRGGBB" picked from a cover image, or null. */
   artworkColor(url: string): Promise<string | null>;
@@ -182,7 +190,11 @@ declare class PlayerCoreModule extends NativeModule<PlayerCoreEvents> {
   /** Snapshot of followed podcasts and settings for the background check (JSON). */
   configureBackground(json: string): void;
   readInbox(): InboxFeed[];
+  listInboxIds(): number[];
+  readInboxItem(podcastId: number): InboxFeed | null;
   clearInbox(podcastId: number): void;
+  /** Whether background transcription may run even when not charging. */
+  setAutoTranscribeAlways(always: boolean): void;
 }
 
 /**

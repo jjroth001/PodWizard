@@ -55,8 +55,18 @@ describe('mergeState', () => {
     expect(mergeState({ ...base, position_s: 500 }, { ...base, position_s: 300 })).toBeNull();
   });
 
-  it('keeps played and starred from either side', () => {
+  it('keeps played and starred from either side and resets position when played', () => {
     expect(mergeState(base, { ...base, played: 1, played_at: 20 })).toMatchObject({
+      position_s: 0,
+      played: 1,
+      played_at: 20,
+    });
+    expect(
+      mergeState(
+        { ...base, played: 1, played_at: null, position_s: 0 },
+        { ...base, played: 1, played_at: 20 },
+      ),
+    ).toMatchObject({
       played: 1,
       played_at: 20,
     });

@@ -12,7 +12,7 @@ import { useDbQuery } from '@/db/use-db-query';
 import { Motion } from '@/theme/motion';
 import { timeLeft } from '@/lib/format';
 import { togglePlay } from '@/player/controller';
-import { useNowPlaying } from '@/player/use-now-playing';
+import { useHasNowPlaying, useNowPlaying } from '@/player/use-now-playing';
 import { usePlayerState } from '@/player/use-player';
 import { useTheme } from '@/theme/theme-provider';
 import { Radius, Spacing } from '@/theme/themes';
@@ -31,8 +31,10 @@ const MINI_HEIGHT = 58;
 /** Room to leave at the bottom of any screen so its last row scrolls clear of the bar. */
 export function useTabBarSpace(): number {
   const insets = useSafeAreaInsets();
-  const nowPlaying = useNowPlaying();
-  return insets.bottom + BAR_HEIGHT + Spacing.three + (nowPlaying ? MINI_HEIGHT + Spacing.two : 0);
+  const hasNowPlaying = useHasNowPlaying();
+  return (
+    insets.bottom + BAR_HEIGHT + Spacing.three + (hasNowPlaying ? MINI_HEIGHT + Spacing.two : 0)
+  );
 }
 
 export type TabBarProps = {
@@ -122,7 +124,10 @@ function MiniPlayer() {
         </Pressable>
         <View style={[styles.miniTrack, { backgroundColor: theme.miniPlayerText }]} />
         <View
-          style={[styles.miniFill, { width: `${progress * 92}%`, backgroundColor: theme.accent }]}
+          style={[
+            styles.miniFill,
+            { width: `${progress * 92}%`, backgroundColor: theme.miniPlayerAccent },
+          ]}
         />
       </Pressable>
     </Reanimated.View>

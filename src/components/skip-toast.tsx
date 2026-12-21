@@ -1,3 +1,4 @@
+import { usePathname } from 'expo-router';
 import { useEffect } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import Reanimated from 'react-native-reanimated';
@@ -16,6 +17,7 @@ const SHOW_MS = 6000;
 export function SkipToast() {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
+  const pathname = usePathname();
   const notice = useSkipNotice();
 
   useEffect(() => {
@@ -25,15 +27,18 @@ export function SkipToast() {
   }, [notice]);
 
   if (!notice) return null;
+  const onPlayer = pathname === '/player';
   return (
-    <View pointerEvents="box-none" style={[styles.wrap, { bottom: insets.bottom + 150 }]}>
+    <View
+      pointerEvents="box-none"
+      style={[styles.wrap, onPlayer ? { top: insets.top + 56 } : { bottom: insets.bottom + 150 }]}>
       <Reanimated.View
         key={notice.id}
         entering={Motion.rise}
         exiting={Motion.sink}
         style={[styles.toast, { backgroundColor: theme.miniPlayer }]}
         accessibilityLiveRegion="polite">
-        <Icon name="sparkle" size={18} color={theme.accent} />
+        <Icon name="sparkle" size={18} color={theme.miniPlayerAccent} />
         <Txt
           variant="smallBold"
           color={theme.miniPlayerText}
@@ -43,7 +48,7 @@ export function SkipToast() {
         </Txt>
         {notice.undo && (
           <Pressable onPress={() => undoSkip(notice)} accessibilityRole="button" hitSlop={10}>
-            <Txt variant="smallBold" color={theme.accent}>
+            <Txt variant="smallBold" color={theme.miniPlayerAccent}>
               Undo
             </Txt>
           </Pressable>

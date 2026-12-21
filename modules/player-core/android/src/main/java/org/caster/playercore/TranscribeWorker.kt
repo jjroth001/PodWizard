@@ -24,6 +24,8 @@ import com.facebook.react.jstasks.HeadlessJsTaskContext
 import com.facebook.react.jstasks.HeadlessJsTaskEventListener
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /** Must match AppRegistry.registerHeadlessTask in index.js. */
 const val TRANSCRIBE_TASK_KEY = "CasterTranscribe"
@@ -55,6 +57,9 @@ internal object BackgroundTranscribe {
     work.enqueueUniquePeriodicWork(WORK, ExistingPeriodicWorkPolicy.KEEP, request)
   }
 
+  fun setAutoTranscribeAlways(context: Context, always: Boolean) =
+    prefs(context).edit().putBoolean("always", always).apply()
+
   fun setPending(context: Context, count: Int) = prefs(context).edit().putInt("pending", count).apply()
 
   fun pending(context: Context) = prefs(context).getInt("pending", 0)
@@ -65,10 +70,16 @@ internal object BackgroundTranscribe {
   /** A download finished (maybe with the app closed): there may be work for both. */
   fun afterDownload(context: Context) {
     val p = prefs(context)
-    p.edit().putInt("pending", p.getInt("pending", 0) + 1).putInt("fingerprints", p.getInt("fingerprints", 0) + 1).apply()
+    val edit = p.edit().putInt("fingerprints", p.getInt("fingerprints", 0) + 1)
+    if (p.getBoolean("always", false)) {
+      edit.putInt("pending", p.getInt("pending", 0) + 1)
+    }
+    edit.apply()
   }
 
-  fun hasWork(context: Context) = pending(context) > 0 || prefs(context).getInt("fingerprints", 0) > 0
+  fun hasWork(context: Context) =
+    (prefs(context).getBoolean("always", false) && pending(context) > 0) ||
+      prefs(context).getInt("fingerprints", 0) > 0
 
   fun notification(context: Context): Notification {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -112,44 +123,61 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : Worker(cont
     runCatching { setForegroundAsync(info).get() }
 
     val done = CountDownLatch(1)
-    var taskId: Int? = null
-    var reactContext: ReactContext? = null
+    val startedTaskId = AtomicReference<Int?>(null)
+    val finishedEarly = AtomicBoolean(false)
+    val reactContext = AtomicReference<ReactContext?>(null)
 
     fun start(context: ReactContext) {
-      reactContext = context
+      reactContext.set(context)
       UiThreadUtil.runOnUiThread {
-        val tasks = HeadlessJsTaskContext.getInstance(context)
-        tasks.addTaskEventListener(
-          object : HeadlessJsTaskEventListener {
-            override fun onHeadlessJsTaskStart(id: Int) {}
+        try {
+          val tasks = HeadlessJsTaskContext.getInstance(context)
+          val listener =
+            object : HeadlessJsTaskEventListener {
+              override fun onHeadlessJsTaskStart(id: Int) {}
 
-            override fun onHeadlessJsTaskFinish(id: Int) {
-              if (id == taskId) {
-                tasks.removeTaskEventListener(this)
-                done.countDown()
+              override fun onHeadlessJsTaskFinish(id: Int) {
+                val currentId = startedTaskId.get()
+                if (currentId == null) {
+                  finishedEarly.set(true)
+                } else if (id == currentId) {
+                  tasks.removeTaskEventListener(this)
+                  done.countDown()
+                }
               }
             }
+          tasks.addTaskEventListener(listener)
+          // No time limit; allowed even while the app is open (the task then just checks in).
+          val id = tasks.startTask(HeadlessJsTaskConfig(TRANSCRIBE_TASK_KEY, Arguments.createMap(), 0, true))
+          startedTaskId.set(id)
+          if (finishedEarly.get() || !tasks.isTaskRunning(id)) {
+            tasks.removeTaskEventListener(listener)
+            done.countDown()
           }
-        )
-        // No time limit; allowed even while the app is open (the task then just checks in).
-        taskId = tasks.startTask(HeadlessJsTaskConfig(TRANSCRIBE_TASK_KEY, Arguments.createMap(), 0, true))
+        } catch (_: Throwable) {
+          done.countDown()
+        }
       }
     }
 
     UiThreadUtil.runOnUiThread {
-      val current = host.currentReactContext
-      if (current != null) {
-        start(current)
-      } else {
-        host.addReactInstanceEventListener(
-          object : ReactInstanceEventListener {
-            override fun onReactContextInitialized(context: ReactContext) {
-              host.removeReactInstanceEventListener(this)
-              start(context)
+      try {
+        val current = host.currentReactContext
+        if (current != null) {
+          start(current)
+        } else {
+          host.addReactInstanceEventListener(
+            object : ReactInstanceEventListener {
+              override fun onReactContextInitialized(context: ReactContext) {
+                host.removeReactInstanceEventListener(this)
+                start(context)
+              }
             }
-          }
-        )
-        host.start()
+          )
+          host.start()
+        }
+      } catch (_: Throwable) {
+        done.countDown()
       }
     }
 
@@ -157,13 +185,16 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : Worker(cont
     // (unplugged, battery low): then ask the task to stop its current episode.
     while (!done.await(5, TimeUnit.SECONDS)) {
       if (isStopped) {
-        val context = reactContext
+        val context = reactContext.get()
         if (context != null) {
           runCatching { context.emitDeviceEvent("CasterStopTranscribe", null) }
+          done.await(3, TimeUnit.SECONDS)
           UiThreadUtil.runOnUiThread {
-            val id = taskId
-            val tasks = HeadlessJsTaskContext.getInstance(context)
-            if (id != null && tasks.isTaskRunning(id)) tasks.finishTask(id)
+            runCatching {
+              val id = startedTaskId.get()
+              val tasks = HeadlessJsTaskContext.getInstance(context)
+              if (id != null && tasks.isTaskRunning(id)) tasks.finishTask(id)
+            }
           }
         }
         break

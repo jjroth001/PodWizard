@@ -22,25 +22,77 @@ export function hostOf(url: string): string | null {
   return m ? m[1].toLowerCase() : null;
 }
 
+const MULTIPART_SECOND_LEVEL = new Set(['co', 'com', 'org', 'net', 'edu', 'gov', 'ac']);
+const MULTIPART_CCTLDS = new Set([
+  'uk',
+  'au',
+  'nz',
+  'jp',
+  'br',
+  'za',
+  'in',
+  'kr',
+  'il',
+  'mx',
+  'ar',
+  'tr',
+  'tw',
+  'hk',
+  'sg',
+  'my',
+]);
+
+const MULTI_TENANT_HOSTS = new Set([
+  'libsyn.com',
+  'podbean.com',
+  'substack.com',
+  'cloudfront.net',
+  'amazonaws.com',
+  'megaphone.fm',
+  'simplecast.com',
+  'buzzsprout.com',
+  'transistor.fm',
+  'captivate.fm',
+  'spreaker.com',
+  'anchor.fm',
+  'github.io',
+  'patreon.com',
+  'supercast.com',
+  'memberfulcontent.com',
+]);
+
+function schemeOf(url: string): string | null {
+  const m = /^([a-z][a-z0-9+.-]*):\/\//i.exec(url);
+  return m ? m[1].toLowerCase() : null;
+}
+
 /**
  * The site a host belongs to ("feeds.example.org" → "example.org", "a.example.co.uk" →
  * "example.co.uk"), to keep a sign-in on its own site.
  */
 export function siteOf(host: string): string {
-  const labels = host.toLowerCase().split('.');
-  // Two-letter country endings with a short second level ("co.uk", "com.au") take three.
-  const three =
-    labels.length >= 3 &&
-    labels[labels.length - 1].length === 2 &&
-    labels[labels.length - 2].length <= 3;
+  const labels = host.toLowerCase().split('.').filter(Boolean);
+  const tld = labels[labels.length - 1];
+  const sld = labels[labels.length - 2];
+  const three = labels.length >= 3 && MULTIPART_CCTLDS.has(tld) && MULTIPART_SECOND_LEVEL.has(sld);
   return labels.slice(three ? -3 : -2).join('.');
 }
 
 /** Whether an address is on the same site as a feed (so its sign-in may go there). */
-export function sameSite(feedUrl: string, url: string): boolean {
-  const a = hostOf(feedUrl);
-  const b = hostOf(url);
-  return !!a && !!b && siteOf(a) === siteOf(b);
+export function sameSite(feedUrl: string, targetUrl: string): boolean {
+  const feedScheme = schemeOf(feedUrl);
+  const targetScheme = schemeOf(targetUrl);
+  if (!feedScheme || !targetScheme) return false;
+  if (feedScheme === 'https' && targetScheme !== 'https') return false;
+  const feedHost = hostOf(feedUrl);
+  const targetHost = hostOf(targetUrl);
+  if (!feedHost || !targetHost) return false;
+  if (targetHost === feedHost || targetHost.endsWith(`.${feedHost}`)) return true;
+  const feedSite = siteOf(feedHost);
+  const targetSite = siteOf(targetHost);
+  if (feedSite !== targetSite) return false;
+  if (MULTI_TENANT_HOSTS.has(feedSite)) return false;
+  return true;
 }
 
 /**

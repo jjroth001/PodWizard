@@ -1,8 +1,13 @@
+import { View } from 'react-native';
+
 import { PickerRow, RowDivider } from '@/components/picker-row';
 import { Row, Section, SettingsPage, Toggle, useSettingsEditor } from '@/components/settings-ui';
 import { LIBRARY_SORTS } from '@/db/settings';
+import { useTheme } from '@/theme/theme-provider';
 
 export default function AppearanceSettings() {
+  const theme = useTheme();
+  const inMidnight = theme.name === 'midnight';
   const { s, set } = useSettingsEditor();
   return (
     <SettingsPage title="Appearance">
@@ -41,7 +46,14 @@ export default function AppearanceSettings() {
         <Row
           label="Tint from cover art"
           hint="Colour the player and podcast pages to match the artwork (always on in Midnight)">
-          <Toggle value={s.tintFromArtwork} onChange={set('tintFromArtwork')} />
+          <View
+            style={inMidnight ? { opacity: 0.5 } : undefined}
+            pointerEvents={inMidnight ? 'none' : 'auto'}>
+            <Toggle
+              value={inMidnight || s.tintFromArtwork}
+              onChange={inMidnight ? () => {} : set('tintFromArtwork')}
+            />
+          </View>
         </Row>
       </Section>
 

@@ -111,10 +111,18 @@ export default function VideoScreen() {
               styles.top,
               {
                 paddingTop: (landscape ? Spacing.two : insets.top) + Spacing.two,
-                paddingHorizontal: (landscape ? insets.left : 0) + Spacing.three,
+                paddingLeft: (landscape ? insets.left : 0) + Spacing.three,
+                paddingRight: (landscape ? insets.right : 0) + Spacing.three,
               },
             ]}>
-            <RoundButton icon="caret-down" label="Close video" onPress={() => router.back()} />
+            <RoundButton
+              icon="caret-down"
+              label="Close video"
+              onPress={() => {
+                if (router.canGoBack()) router.back();
+                else router.replace('/');
+              }}
+            />
             <View style={styles.flexRow} />
             <RoundButton
               icon="picture-in-picture"

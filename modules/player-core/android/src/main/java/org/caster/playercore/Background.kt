@@ -64,22 +64,39 @@ internal object Background {
     work.enqueueUniquePeriodicWork(WORK, ExistingPeriodicWorkPolicy.UPDATE, request)
   }
 
+  /** IDs of podcasts currently waiting in the inbox. */
+  fun listInboxIds(context: Context): List<Double> =
+    inbox(context).listFiles()
+      ?.filter { it.name.endsWith(".xml") }
+      ?.mapNotNull { it.nameWithoutExtension.toLongOrNull()?.toDouble() }
+      ?: emptyList()
+
+  /** Reads a single inbox item: podcast id, XML and cache headers. */
+  fun readInboxItem(context: Context, podcastId: Long): Map<String, Any?>? {
+    val dir = inbox(context)
+    val file = File(dir, "$podcastId.xml")
+    if (!file.exists()) return null
+    val headers = File(dir, "$podcastId.json")
+      .takeIf { it.exists() }
+      ?.let { runCatching { JSONObject(it.readText()) }.getOrNull() }
+    return mapOf(
+      "podcastId" to podcastId.toDouble(),
+      "xml" to file.readText(),
+      "etag" to headers?.optString("etag")?.ifEmpty { null },
+      "lastModified" to headers?.optString("lastModified")?.ifEmpty { null },
+    )
+  }
+
   /** Feeds fetched while the app was closed: podcast id, XML and cache headers. */
   fun readInbox(context: Context): List<Map<String, Any?>> =
-    inbox(context).listFiles()?.filter { it.name.endsWith(".xml") }?.mapNotNull { file ->
-      val id = file.nameWithoutExtension.toLongOrNull() ?: return@mapNotNull null
-      val headers = File(file.parentFile, "$id.json").takeIf { it.exists() }?.let { JSONObject(it.readText()) }
-      mapOf(
-        "podcastId" to id.toDouble(),
-        "xml" to file.readText(),
-        "etag" to headers?.optString("etag")?.ifEmpty { null },
-        "lastModified" to headers?.optString("lastModified")?.ifEmpty { null },
-      )
-    } ?: emptyList()
+    listInboxIds(context).mapNotNull { id -> readInboxItem(context, id.toLong()) }
 
   fun clearInbox(context: Context, podcastId: Long) {
-    File(inbox(context), "$podcastId.xml").delete()
-    File(inbox(context), "$podcastId.json").delete()
+    val dir = inbox(context)
+    File(dir, "$podcastId.xml").delete()
+    File(dir, "$podcastId.json").delete()
+    File(dir, "$podcastId.xml.part").delete()
+    File(dir, "$podcastId.json.part").delete()
   }
 
   fun ensureChannel(context: Context) {
@@ -130,6 +147,18 @@ class RefreshWorker(context: Context, params: WorkerParameters) : Worker(context
     val podcasts = config.optJSONArray("podcasts") ?: return Result.success()
     val prefs = Background.prefs(context)
     val edit = prefs.edit()
+    val activeIds = HashSet<String>(podcasts.length())
+    for (i in 0 until podcasts.length()) {
+      activeIds.add(podcasts.getJSONObject(i).getLong("id").toString())
+    }
+    for (key in prefs.all.keys) {
+      val colon = key.indexOf(':')
+      if (colon <= 0) continue
+      val prefix = key.substring(0, colon)
+      if (prefix == "etag" || prefix == "lm" || prefix == "seen") {
+        if (key.substring(colon + 1) !in activeIds) edit.remove(key)
+      }
+    }
 
     for (i in 0 until podcasts.length()) {
       if (isStopped) break
@@ -140,17 +169,38 @@ class RefreshWorker(context: Context, params: WorkerParameters) : Worker(context
       val auth = p.optString("authSealed").ifEmpty { null }?.let { SecretBox.decrypt(it) }
       if (p.has("authSealed") && auth == null) continue
       if (auth != null) runCatching { java.net.URL(feedUrl).host }.getOrNull()?.let { HostAuth.put(it, auth) }
-      val etag = prefs.getString("etag:$id", null) ?: p.optString("etag").ifEmpty { null }
-      val lastModified = prefs.getString("lm:$id", null) ?: p.optString("lastModified").ifEmpty { null }
+      val appEtag = p.optString("etag").ifEmpty { null }
+      val appLm = p.optString("lastModified").ifEmpty { null }
+      val hasInbox = File(Background.inbox(context), "$id.xml").exists()
+      val cacheCleared = appEtag == null && appLm == null && p.optBoolean("cacheCleared", false)
+      if (cacheCleared) {
+        edit.remove("etag:$id").remove("lm:$id")
+      }
+      val etag = when {
+        cacheCleared -> null
+        !hasInbox && p.has("etag") -> {
+          if (appEtag != null) edit.putString("etag:$id", appEtag) else edit.remove("etag:$id")
+          appEtag
+        }
+        else -> prefs.getString("etag:$id", null) ?: appEtag
+      }
+      val lastModified = when {
+        cacheCleared -> null
+        !hasInbox && (p.has("lastModified") || p.has("etag")) -> {
+          if (appLm != null) edit.putString("lm:$id", appLm) else edit.remove("lm:$id")
+          appLm
+        }
+        else -> prefs.getString("lm:$id", null) ?: appLm
+      }
       // Episodes newer than this count as new (whichever is later: the app's view or our last run).
-      val seen = maxOf(p.optLong("latestPub", 0), prefs.getLong("seen:$id", 0))
+      val seen = maxOf(p.optLong("newSince", 0), p.optLong("latestPub", 0), prefs.getLong("seen:$id", 0))
       try {
         val headers = buildMap {
           put("Accept", "application/rss+xml, application/xml;q=0.9, text/xml;q=0.8, */*;q=0.5")
           etag?.let { put("If-None-Match", it) }
           lastModified?.let { put("If-Modified-Since", it) }
         }
-        val connection = openFollowingRedirects(feedUrl, headers)
+        val connection = openFollowingRedirects(feedUrl, headers, scopedAuthUrl = feedUrl, scopedAuth = auth)
         val xml = try {
           if (connection.responseCode == 304 || connection.responseCode !in 200..299) null
           else connection.inputStream.bufferedReader().use { it.readText() }
@@ -160,14 +210,27 @@ class RefreshWorker(context: Context, params: WorkerParameters) : Worker(context
         if (xml == null) continue
         val newEtag = connection.getHeaderField("ETag")
         val newLm = connection.getHeaderField("Last-Modified")
-        File(Background.inbox(context), "$id.xml").writeText(xml)
-        File(Background.inbox(context), "$id.json").writeText(
+        val inboxDir = Background.inbox(context)
+        val xmlPart = File(inboxDir, "$id.xml.part")
+        val jsonPart = File(inboxDir, "$id.json.part")
+        val xmlFile = File(inboxDir, "$id.xml")
+        val jsonFile = File(inboxDir, "$id.json")
+        xmlPart.writeText(xml)
+        jsonPart.writeText(
           JSONObject().put("etag", newEtag ?: "").put("lastModified", newLm ?: "").toString()
         )
+        if (!jsonPart.renameTo(jsonFile)) {
+          jsonFile.delete()
+          jsonPart.renameTo(jsonFile)
+        }
+        if (!xmlPart.renameTo(xmlFile)) {
+          xmlFile.delete()
+          xmlPart.renameTo(xmlFile)
+        }
         newEtag?.let { edit.putString("etag:$id", it) }
         newLm?.let { edit.putString("lm:$id", it) }
 
-        val fresh = peekFeed(xml).filter { it.pubDate > seen && seen > 0 }.sortedByDescending { it.pubDate }
+        val fresh = peekFeed(xml, feedUrl).filter { it.pubDate > seen && seen > 0 }.sortedByDescending { it.pubDate }
         if (fresh.isEmpty()) continue
         edit.putLong("seen:$id", fresh.first().pubDate)
         val title = p.optString("title", "Podcast")
@@ -185,7 +248,7 @@ class RefreshWorker(context: Context, params: WorkerParameters) : Worker(context
             wifiOnly = settings.optBoolean("wifiOnly", true),
             chargingOnly = settings.optBoolean("chargingOnly", false),
             storageNotLow = settings.optBoolean("storageNotLow", true),
-            authorization = auth,
+            authorization = if (auth != null && sameSite(feedUrl, item.enclosureUrl)) auth else null,
           )
         }
       } catch (_: Exception) {

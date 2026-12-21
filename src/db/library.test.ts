@@ -46,4 +46,19 @@ describe('inTransaction', () => {
     await expect(failing).rejects.toThrow('bad feed');
     await expect(next).resolves.toBe('ok');
   });
+
+  it('allows nested inTransaction calls on the same db without deadlocking', async () => {
+    const { db, log } = fakeDb();
+    const result = await inTransaction(db, async () => {
+      log.push('outer start');
+      const inner = await inTransaction(db, async () => {
+        log.push('inner');
+        return 42;
+      });
+      log.push('outer end');
+      return inner;
+    });
+    expect(result).toBe(42);
+    expect(log).toEqual(['outer start', 'inner', 'outer end']);
+  });
 });

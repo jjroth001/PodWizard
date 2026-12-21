@@ -174,6 +174,19 @@ describe('transcript ad detection', () => {
     ]);
     expect(brandsIn('That is Moss T M O S S and Co.com/harbour.')).toEqual(['moss']);
     expect(brandsIn('Just visit HCU.edu to learn more.')).toEqual(['hcu']);
+    expect(
+      brandsIn('Supported by our listeners, Patreon, YouTube.com, and spotify.com/show.'),
+    ).toEqual([]);
+  });
+
+  it('does not split single-word brands across spaces', () => {
+    const cues = [
+      { start: 0, end: 15, text: 'So far we have covered the east coast lighthouses.' },
+      { start: 15, end: 30, text: 'So far the weather has held.' },
+      { start: 30, end: 45, text: 'We can up start the generator now.' },
+      { start: 45, end: 60, text: 'So far so good for the harbour watch.' },
+    ];
+    expect(findAdSegments(cues, ['sofar', 'upstart'])).toEqual([]);
   });
 
   it('treats your own phrases as signs of an ad read', () => {

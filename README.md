@@ -64,8 +64,8 @@ over the old one and keep everything.
 **Good to know.**
 - **Up Next:** "Play next" and "Play last" on any episode; the queue button on the mini player
   shows how many are waiting.
-- **Folders and order:** the folder button in the library header makes folders; press and
-  hold a podcast to drag it (onto a folder to file it).
+- **Folders and order:** the **View** button in the library header switches layout, sort order and
+  folders; press and hold a podcast to drag it (onto a folder to file it).
 - **Downloads:** download an episode for offline listening, or set up Settings → Downloads &
   storage → Auto-download.
 - **Ad skipping** works best with downloaded episodes: Pod Wizard reads transcripts and compares

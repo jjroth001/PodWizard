@@ -213,6 +213,15 @@ export const MIGRATIONS: string[] = [
     LIMIT 10
   );
   `,
+  // 8: indexes for playlist membership, in-progress/downloaded/starred lists, and listen stats.
+  `
+  CREATE INDEX IF NOT EXISTS playlist_item_episode ON playlist_item (episode_id);
+  CREATE INDEX IF NOT EXISTS episode_state_progress ON episode_state (updated_at DESC) WHERE position_s > 5 AND played = 0;
+  CREATE INDEX IF NOT EXISTS episode_state_downloads ON episode_state (episode_id) WHERE local_path IS NOT NULL OR download_status IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS episode_state_starred ON episode_state (episode_id) WHERE starred = 1;
+  CREATE INDEX IF NOT EXISTS listen_event_episode_started ON listen_event (episode_id, started_at);
+  CREATE INDEX IF NOT EXISTS listen_event_started ON listen_event (started_at);
+  `,
 ];
 
 export async function migrateDbIfNeeded(db: SQLiteDatabase) {

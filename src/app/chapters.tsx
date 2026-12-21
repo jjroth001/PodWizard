@@ -1,33 +1,54 @@
+import { useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
-import { FlatList, Pressable, StyleSheet, View } from 'react-native';
+import { useEffect } from 'react';
+import { FlatList, Linking, Pressable, StyleSheet, View } from 'react-native';
 
 import { Artwork } from '@/components/artwork';
 import { Icon } from '@/components/icons/icon';
 import { SubScreen } from '@/components/sub-screen';
 import { useTabBarSpace } from '@/components/tab-bar';
 import { Txt } from '@/components/text';
+import { getEpisode } from '@/db/library';
 import { useDbQuery } from '@/db/use-db-query';
 import { clock } from '@/lib/format';
-import { chapterAt, listChapters, setChapterSelected } from '@/player/chapters';
-import { seekTo } from '@/player/controller';
+import { chapterAt, ensureChapters, listChapters, setChapterSelected } from '@/player/chapters';
+import { playEpisodeAt } from '@/player/controller';
 import { useNowPlaying } from '@/player/use-now-playing';
 import { usePlayerState } from '@/player/use-player';
 import { useTheme } from '@/theme/theme-provider';
 import { Radius, Spacing } from '@/theme/themes';
 
-/** The playing episode's chapters: tap to jump, untick to skip (Preselect Chapters). */
+/** An episode's chapters: tap to jump, untick to skip (Preselect Chapters). */
 export default function ChaptersScreen() {
   const db = useSQLiteContext();
   const theme = useTheme();
   const tabSpace = useTabBarSpace();
-  const episode = useNowPlaying();
+  const { episode: episodeParam } = useLocalSearchParams<{ episode?: string }>();
+  const nowPlaying = useNowPlaying();
+  const pickedQuery = useDbQuery(
+    ['episode', 'episode_state'],
+    async (d) => (episodeParam ? getEpisode(d, Number(episodeParam)) : null),
+    [episodeParam],
+  );
+  const episode = episodeParam ? (pickedQuery.data ?? null) : nowPlaying;
+  const episodeId = episode?.id ?? null;
+  useEffect(() => {
+    if (episodeId != null) void ensureChapters(db, episodeId);
+  }, [db, episodeId]);
   const player = usePlayerState();
-  const chapters =
-    useDbQuery(['chapter'], async (d) => (episode ? listChapters(d, episode.id) : []), [
-      episode?.id,
-    ]).data ?? [];
-  const current = chapterAt(chapters, player.positionMs / 1000)?.index ?? -1;
+  const chaptersQuery = useDbQuery(
+    ['chapter'],
+    async (d) => (episode ? listChapters(d, episode.id) : []),
+    [episode?.id],
+  );
+  const chapters = chaptersQuery.data ?? [];
+  const current =
+    episode && player.id === String(episode.id)
+      ? (chapterAt(chapters, player.positionMs / 1000)?.index ?? -1)
+      : -1;
   const skipped = chapters.filter((c) => !c.selected).length;
+  const loading =
+    (!!episodeParam && pickedQuery.status === 'loading') || chaptersQuery.status === 'loading';
 
   return (
     <SubScreen title="Chapters">
@@ -44,6 +65,7 @@ export default function ChaptersScreen() {
         }
         renderItem={({ item, index }) => {
           const playing = index === current;
+          const hasLink = !!item.url && /^https?:\/\//i.test(item.url);
           return (
             <View
               style={[
@@ -52,7 +74,7 @@ export default function ChaptersScreen() {
                 !item.selected && { opacity: 0.55 },
               ]}>
               <Pressable
-                onPress={() => void seekTo(item.start_s * 1000 + 1)}
+                onPress={() => episode && void playEpisodeAt(db, episode.id, item.start_s)}
                 accessibilityRole="button"
                 accessibilityLabel={`Jump to ${item.title ?? `chapter ${index + 1}`}`}
                 style={styles.main}>
@@ -78,6 +100,15 @@ export default function ChaptersScreen() {
                   </Txt>
                 </View>
               </Pressable>
+              {hasLink && (
+                <Pressable
+                  onPress={() => void Linking.openURL(item.url!).catch(() => {})}
+                  accessibilityRole="link"
+                  accessibilityLabel={`Open link for ${item.title ?? `chapter ${index + 1}`}`}
+                  style={({ pressed }) => [styles.linkButton, pressed && { opacity: 0.6 }]}>
+                  <Icon name="link" size={20} color={theme.accent} duotone={false} />
+                </Pressable>
+              )}
               <Pressable
                 onPress={() =>
                   episode && void setChapterSelected(db, episode.id, item.start_s, !item.selected)
@@ -99,9 +130,11 @@ export default function ChaptersScreen() {
           );
         }}
         ListEmptyComponent={
-          <Txt secondary style={styles.hint}>
-            This episode has no chapters.
-          </Txt>
+          loading ? null : (
+            <Txt secondary style={styles.hint}>
+              This episode has no chapters.
+            </Txt>
+          )
         }
       />
     </SubScreen>
@@ -117,7 +150,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: Spacing.two,
     paddingVertical: 10,
     borderRadius: Radius.medium,
-    gap: Spacing.three,
+    gap: Spacing.two,
   },
   main: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: Spacing.three },
   number: {
@@ -128,6 +161,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   text: { flex: 1, gap: 2 },
+  linkButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   check: {
     width: 26,
     height: 26,

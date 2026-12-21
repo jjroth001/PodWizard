@@ -2,6 +2,7 @@ import { useSQLiteContext } from 'expo-sqlite';
 import { Fragment } from 'react';
 import { Pressable, ScrollView, StyleSheet, Switch, View } from 'react-native';
 
+import { unmarkAdSegment } from '@/ads/mark';
 import { useFingerprintStatus, type FingerprintStatus } from '@/ads/repeats';
 import { AD_THRESHOLDS } from '@/ads/thresholds';
 import { RowDivider } from '@/components/picker-row';
@@ -113,11 +114,11 @@ function AdsList({ episode }: { episode: Episode }) {
 
   const setSkipped = async (ad: Ad, skip: boolean) => {
     if (ad.kind === 'segment') {
-      await db.runAsync(
-        'UPDATE ad_segment SET user_verdict = ? WHERE id = ?',
-        skip ? 'ad' : 'not_ad',
-        ad.id,
-      );
+      if (skip) {
+        await db.runAsync('UPDATE ad_segment SET user_verdict = ? WHERE id = ?', 'ad', ad.id);
+      } else {
+        await unmarkAdSegment(db, episode, ad.start, ad.end);
+      }
     } else {
       await db.runAsync('UPDATE chapter SET selected = ? WHERE rowid = ?', skip ? 0 : 1, ad.id);
     }

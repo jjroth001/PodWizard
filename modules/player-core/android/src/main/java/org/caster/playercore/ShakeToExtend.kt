@@ -18,14 +18,14 @@ import kotlin.math.sqrt
  * and a half as one request.
  */
 internal object ShakeToExtend {
-  var enabled = true
+  @Volatile var enabled = true
 
   private const val THRESHOLD_G = 2.4f
   private const val WINDOW_MS = 1_500L
   private const val DEBOUNCE_MS = 250L
 
   private var manager: SensorManager? = null
-  private var onShake: (() -> Unit)? = null
+  @Volatile private var onShake: (() -> Unit)? = null
   private var firstAt = 0L
   private var lastAt = 0L
 
@@ -52,6 +52,7 @@ internal object ShakeToExtend {
   val listening: Boolean
     get() = onShake != null
 
+  @Synchronized
   fun start(context: Context, action: () -> Unit) {
     if (!enabled || listening) return
     val sensors = context.getSystemService(SensorManager::class.java) ?: return
@@ -62,6 +63,7 @@ internal object ShakeToExtend {
     sensors.registerListener(listener, accelerometer, SensorManager.SENSOR_DELAY_UI)
   }
 
+  @Synchronized
   fun stop() {
     manager?.unregisterListener(listener)
     manager = null

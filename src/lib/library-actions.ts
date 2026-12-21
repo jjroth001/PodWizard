@@ -2,9 +2,11 @@ import { router } from 'expo-router';
 import type { SQLiteDatabase } from 'expo-sqlite';
 import { Alert } from 'react-native';
 
+import { PlayerCore } from '@modules/player-core/src';
+import { removePodcastFingerprints } from '@/ads/repeats';
 import { showPrompt, showSheet } from '@/components/sheet';
 import { createFolder, listFolders, movePodcastToFolder } from '@/db/folders';
-import { markAllPlayed, unsubscribe } from '@/db/library';
+import { clearNewCount, unsubscribe } from '@/db/library';
 import { addToPlaylist, createPlaylist, listPlaylists } from '@/db/playlists';
 import { getSettings, setSetting } from '@/db/settings';
 import { removePodcastDownloads } from '@/downloads/downloads';
@@ -79,6 +81,8 @@ export async function unfollowPodcast(
   }
   // Before the episodes go: afterwards nothing would know which files were this podcast's.
   await removePodcastDownloads(db, podcast.id);
+  removePodcastFingerprints(podcast.id);
+  PlayerCore?.clearInbox(podcast.id);
   await unsubscribe(db, podcast.id);
   await forgetPrivateFeed(db, podcast.feed_url);
 }
@@ -93,19 +97,27 @@ export function podcastMenu(
     website: string | null;
     feed_url: string;
   },
+  { popOnUnfollow = true }: { popOnUnfollow?: boolean } = {},
 ) {
   showSheet({
     title: podcast.title,
     options: [
       {
-        label: 'Mark all as played',
+        label: 'Clear new count',
+        hint: 'Hides the “new” badge without marking episodes played',
         icon: 'check-circle',
-        onPress: () => void markAllPlayed(db, podcast.id),
+        onPress: () => void clearNewCount(db, podcast.id),
       },
       {
         label: 'Check for new episodes',
         icon: 'arrows-clockwise',
-        onPress: () => void refreshPodcast(db, podcast.id),
+        onPress: () =>
+          void refreshPodcast(db, podcast.id).catch((e) =>
+            Alert.alert(
+              'Couldn’t check this podcast',
+              e instanceof Error ? e.message : 'Try again later.',
+            ),
+          ),
       },
       { label: 'Share podcast', icon: 'share-network', onPress: () => sharePodcast(podcast) },
       ...(podcast.subscribed
@@ -129,7 +141,7 @@ export function podcastMenu(
                       text: 'Unfollow',
                       style: 'destructive',
                       onPress: () => {
-                        router.back();
+                        if (popOnUnfollow && router.canGoBack()) router.back();
                         void unfollowPodcast(db, podcast);
                       },
                     },

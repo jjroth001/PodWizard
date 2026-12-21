@@ -9,6 +9,7 @@ import androidx.media3.common.audio.AudioProcessorChain
 import androidx.media3.common.audio.SonicAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.audio.SilenceSkippingAudioProcessor
+import java.nio.ByteBuffer
 
 /**
  * The audio sink's processing chain: Media3's default (silence skipping, then Sonic for speed),
@@ -32,10 +33,87 @@ class TrimSilenceChain : AudioProcessorChain {
       /* silenceThresholdLevel = */ 1536,
     )
 
+  private val lock = Any()
+  private var accumulatedMs = 0.0
+
+  private inner class TrackedSilence(private val inner: SilenceSkippingAudioProcessor) : AudioProcessor {
+    private var sampleRate = 0
+    private var lastFrames = 0L
+
+    private fun syncLocked() {
+      val current = inner.skippedFrames
+      val delta = if (current >= lastFrames) current - lastFrames else current
+      lastFrames = current
+      if (delta > 0 && sampleRate > 0) {
+        accumulatedMs += delta * 1000.0 / sampleRate
+      }
+    }
+
+    fun currentMsLocked(): Double {
+      val current = inner.skippedFrames
+      val delta = if (current >= lastFrames) current - lastFrames else current
+      return if (delta > 0 && sampleRate > 0) delta * 1000.0 / sampleRate else 0.0
+    }
+
+    override fun configure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
+      synchronized(lock) { syncLocked() }
+      val out = inner.configure(inputAudioFormat)
+      synchronized(lock) {
+        sampleRate =
+          when {
+            out.sampleRate > 0 -> out.sampleRate
+            inputAudioFormat.sampleRate > 0 -> inputAudioFormat.sampleRate
+            else -> sampleRate
+          }
+        lastFrames = inner.skippedFrames
+      }
+      return out
+    }
+
+    override fun isActive(): Boolean = inner.isActive()
+
+    override fun queueInput(inputBuffer: ByteBuffer) = inner.queueInput(inputBuffer)
+
+    override fun queueEndOfStream() = inner.queueEndOfStream()
+
+    override fun getOutput(): ByteBuffer = inner.getOutput()
+
+    override fun isEnded(): Boolean = inner.isEnded()
+
+    override fun flush(streamMetadata: AudioProcessor.StreamMetadata) {
+      synchronized(lock) { syncLocked() }
+      inner.flush(streamMetadata)
+      synchronized(lock) { lastFrames = inner.skippedFrames }
+    }
+
+    @Suppress("DEPRECATION")
+    @Deprecated("Deprecated in Media3")
+    override fun flush() {
+      synchronized(lock) { syncLocked() }
+      inner.flush()
+      synchronized(lock) { lastFrames = inner.skippedFrames }
+    }
+
+    override fun reset() {
+      synchronized(lock) { syncLocked() }
+      inner.reset()
+      synchronized(lock) {
+        lastFrames = inner.skippedFrames
+        sampleRate = 0
+      }
+    }
+  }
+
+  private val mildTracked = TrackedSilence(mild)
+  private val aggressiveTracked = TrackedSilence(aggressive)
   private val sonic = SonicAudioProcessor()
-  private val processors = arrayOf<AudioProcessor>(mild, aggressive, sonic)
+  private val processors = arrayOf<AudioProcessor>(mildTracked, aggressiveTracked, sonic)
 
   @Volatile var aggressiveMode = false
+
+  /** Cumulative milliseconds of silence skipped across resets and sample-rate changes. */
+  val skippedSilenceMs: Double
+    get() = synchronized(lock) { accumulatedMs + mildTracked.currentMsLocked() + aggressiveTracked.currentMsLocked() }
 
   override fun getAudioProcessors(): Array<AudioProcessor> = processors
 

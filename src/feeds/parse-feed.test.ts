@@ -112,6 +112,23 @@ describe('parseFeed', () => {
       /podcast feed/,
     );
   });
+
+  it('decodes single-encoded XML entities without double-decoding escaped entities', () => {
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>A &amp;lt; B &amp;amp; C &rsquo; D</title>
+    <item>
+      <title>Ep &amp;lt;1&amp;gt; &#8217;</title>
+      <guid>g1</guid>
+      <enclosure url="https://cdn.example/1.mp3" type="audio/mpeg"/>
+    </item>
+  </channel>
+</rss>`;
+    const parsed = parseFeed(xml, 'https://lowtide.example/feed.xml');
+    expect(parsed.title).toBe('A &lt; B &amp; C ’ D');
+    expect(parsed.episodes[0].title).toBe('Ep &lt;1&gt; ’');
+  });
 });
 
 describe('absolute', () => {
@@ -140,5 +157,11 @@ describe('parseFeedInSteps', () => {
     });
     expect(stepped).toEqual(parseFeed(xml, 'https://lowtide.example/feed.xml'));
     expect(pauses).toBeGreaterThan(1);
+  });
+
+  it('falls back cleanly when a comment containing <item appears before the first episode', async () => {
+    const xml = FEED.replace('<channel>', '<!-- <item>placeholder</item> -->\n  <channel>');
+    const stepped = await parseFeedInSteps(xml, 'https://lowtide.example/feed.xml', async () => {});
+    expect(stepped).toEqual(parseFeed(xml, 'https://lowtide.example/feed.xml'));
   });
 });

@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useSQLiteContext } from 'expo-sqlite';
+import { useEffect, useState } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
 
 import { Artwork } from '@/components/artwork';
@@ -9,7 +10,7 @@ import { useTabBarSpace } from '@/components/tab-bar';
 import { Txt } from '@/components/text';
 import { useDbQuery } from '@/db/use-db-query';
 import { span } from '@/lib/format';
-import { loadStats } from '@/player/stats';
+import { flushStats, loadStats } from '@/player/stats';
 import { useTheme } from '@/theme/theme-provider';
 import { Spacing } from '@/theme/themes';
 
@@ -22,10 +23,16 @@ const RANGES = [
 const DAY = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
 
 export default function StatsScreen() {
+  const db = useSQLiteContext();
   const theme = useTheme();
   const tabSpace = useTabBarSpace();
   const [range, setRange] = useState<(typeof RANGES)[number]>(RANGES[0]);
-  const stats = useDbQuery([], (d) => loadStats(d, range.days), [range.days]).data;
+  const stats = useDbQuery(['listen_event'], (d) => loadStats(d, range.days), [range.days]).data;
+
+  useEffect(() => {
+    void flushStats(db, true);
+  }, [db]);
+
   const saved = stats ? stats.speed + stats.silence + stats.skip : 0;
   const maxDay = Math.max(1, ...(stats?.days.map((d) => d.listened) ?? [1]));
   const maxTop = Math.max(1, ...(stats?.top.map((t) => t.listened) ?? [1]));
@@ -34,7 +41,9 @@ export default function StatsScreen() {
   const today = new Date();
   today.setHours(0, 0, 0, 0);
   const days = Array.from({ length: 14 }, (_, i) => {
-    const day = today.getTime() - (13 - i) * 86_400_000;
+    const dt = new Date(today);
+    dt.setDate(today.getDate() - (13 - i));
+    const day = dt.getTime();
     return { day, listened: stats?.days.find((d) => d.day === day)?.listened ?? 0 };
   });
 
@@ -106,8 +115,8 @@ export default function StatsScreen() {
             <Txt variant="meta" secondary style={styles.cardTitle}>
               Top podcasts
             </Txt>
-            {stats.top.map((t) => (
-              <View key={t.title} style={styles.topRow}>
+            {stats.top.map((t, i) => (
+              <View key={`${t.title}:${i}`} style={styles.topRow}>
                 <Artwork uri={t.artwork} title={t.title} size={40} radius={8} />
                 <View style={styles.flex}>
                   <Txt variant="bodyBold" numberOfLines={1}>

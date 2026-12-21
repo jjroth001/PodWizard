@@ -15,7 +15,9 @@ export type Table =
   | 'playlist'
   | 'playlist_item'
   | 'transcript'
-  | 'ad_segment';
+  | 'ad_segment'
+  | 'listen_event'
+  | 'podroll_show';
 
 const RERUN_DELAY_MS = 40;
 

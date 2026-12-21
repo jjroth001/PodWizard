@@ -1,6 +1,6 @@
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { FlatList, Pressable, RefreshControl, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -76,6 +76,7 @@ export default function PodcastScreen() {
   const [openError, setOpenError] = useState<{ message: string; needsLogin: boolean } | null>(null);
   const [attempt, setAttempt] = useState(0);
   const { feed, appleId } = params;
+  const [resolvedFeed, setResolvedFeed] = useState<string | null>(feed ?? null);
   useEffect(() => {
     if (!opening) return;
     let live = true;
@@ -85,6 +86,7 @@ export default function PodcastScreen() {
       if (!url) {
         throw new Error('This show doesn’t share a public feed, so it can’t be played here.');
       }
+      if (live) setResolvedFeed(url);
       return openFeed(db, url);
     })().then(
       (newId) => live && router.setParams({ id: String(newId) }),
@@ -101,17 +103,30 @@ export default function PodcastScreen() {
   }, [opening, feed, appleId, db, attempt]);
 
   const tint = useArtworkTint(podcast?.artwork_url ?? params.art);
+  const archivedCount = useMemo(
+    () => (episodes ?? []).filter((e) => e.archived).length,
+    [episodes],
+  );
+  const shown = useMemo(
+    () => (showArchived ? (episodes ?? []) : (episodes ?? []).filter((e) => !e.archived)),
+    [episodes, showArchived],
+  );
+  const goBack = () => {
+    if (router.canGoBack()) router.back();
+    else router.replace('/');
+  };
 
   if (!podcast) {
     const retry = () => {
       setOpenError(null);
       setAttempt((n) => n + 1);
     };
+    const loginFeed = feed ?? resolvedFeed;
     return (
       <View style={styles.flex}>
         <Background tint={tint} />
         <View style={[styles.topBar, { paddingTop: insets.top + Spacing.two }]}>
-          <IconButton icon="caret-left" label="Back" onPress={() => router.back()} />
+          <IconButton icon="caret-left" label="Back" onPress={goBack} />
         </View>
         {params.title ? (
           <View style={styles.hero}>
@@ -135,11 +150,11 @@ export default function PodcastScreen() {
               label={openError.needsLogin ? 'Sign in' : 'Try again'}
               kind="secondary"
               onPress={() =>
-                openError.needsLogin && feed
+                openError.needsLogin && loginFeed
                   ? showSignIn(
                       params.title ?? 'Sign in to this podcast',
                       (login) =>
-                        void rememberFeedLogin(db, splitLogin(feed).url, login).then(retry),
+                        void rememberFeedLogin(db, splitLogin(loginFeed).url, login).then(retry),
                     )
                   : retry()
               }
@@ -158,13 +173,11 @@ export default function PodcastScreen() {
   const cards = theme.name !== 'paper';
 
   const menu = () => podcastMenu(db, podcast);
-  const archivedCount = (episodes ?? []).filter((e) => e.archived).length;
-  const shown = showArchived ? (episodes ?? []) : (episodes ?? []).filter((e) => !e.archived);
 
   const header = (
     <View>
       <View style={[styles.topBar, { paddingTop: insets.top + Spacing.two }]}>
-        <IconButton icon="caret-left" label="Back" onPress={() => router.back()} />
+        <IconButton icon="caret-left" label="Back" onPress={goBack} />
         <View style={styles.flex} />
         <IconButton
           icon="gear"

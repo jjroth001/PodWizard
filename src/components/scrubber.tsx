@@ -58,11 +58,15 @@ export function Scrubber({
           accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
           onAccessibilityAction={(e) => {
             const step = e.nativeEvent.actionName === 'increment' ? 30_000 : -30_000;
-            onSeek(Math.max(0, positionMs + step));
+            const next = Math.max(0, positionMs + step);
+            onSeek(durationMs ? Math.min(durationMs, next) : next);
           }}>
           <View pointerEvents="none" style={[styles.track, { backgroundColor: theme.track }]}>
             <View
-              style={[styles.fill, { width: `${buffered * 100}%`, backgroundColor: theme.track }]}
+              style={[
+                styles.fill,
+                { width: `${buffered * 100}%`, backgroundColor: theme.trackBuffered },
+              ]}
             />
             <View
               style={[styles.fill, { width: `${fraction * 100}%`, backgroundColor: theme.accent }]}

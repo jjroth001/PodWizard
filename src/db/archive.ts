@@ -42,7 +42,9 @@ export async function runAutoArchive(db: SQLiteDatabase, now = Date.now()): Prom
     `SELECT p.id, ps.archive_played_h AS played_h, ps.archive_inactive_h AS inactive_h
      FROM podcast p LEFT JOIN podcast_settings ps ON ps.podcast_id = p.id WHERE p.subscribed = 1`,
   );
-  const keep = `COALESCE(s.local_path, '') = '' AND e.id != ?
+  const keep = `COALESCE(s.local_path, '') = ''
+    AND COALESCE(s.download_status, '') NOT IN ('queued', 'downloading')
+    AND e.id != ?
     AND NOT EXISTS (SELECT 1 FROM queue_item q WHERE q.episode_id = e.id)
     ${settings.autoArchiveStarred ? '' : 'AND COALESCE(s.starred, 0) = 0'}`;
   let archived = 0;
@@ -52,11 +54,10 @@ export async function runAutoArchive(db: SQLiteDatabase, now = Date.now()): Prom
       const inactiveH = p.inactive_h ?? settings.autoArchiveInactive;
       if (playedH >= 0) {
         const r = await db.runAsync(
-          `UPDATE episode_state SET archived = 1, updated_at = ? WHERE episode_id IN (
+          `UPDATE episode_state SET archived = 1 WHERE episode_id IN (
              SELECT e.id FROM episode e JOIN episode_state s ON s.episode_id = e.id
              WHERE e.podcast_id = ? AND s.played = 1 AND s.archived = 0
                AND COALESCE(s.played_at, s.updated_at) <= ? AND ${keep})`,
-          now,
           p.id,
           now - playedH * HOUR,
           settings.nowPlaying ?? -1,
@@ -66,11 +67,10 @@ export async function runAutoArchive(db: SQLiteDatabase, now = Date.now()): Prom
       if (inactiveH >= 0) {
         const r = await db.runAsync(
           `INSERT INTO episode_state (episode_id, updated_at, archived)
-           SELECT e.id, ?, 1 FROM episode e LEFT JOIN episode_state s ON s.episode_id = e.id
+           SELECT e.id, 0, 1 FROM episode e LEFT JOIN episode_state s ON s.episode_id = e.id
            WHERE e.podcast_id = ? AND COALESCE(s.played, 0) = 0 AND COALESCE(s.archived, 0) = 0
              AND COALESCE(s.position_s, 0) = 0 AND COALESCE(e.pub_date, 0) <= ? AND ${keep}
-           ON CONFLICT (episode_id) DO UPDATE SET archived = 1, updated_at = excluded.updated_at`,
-          now,
+           ON CONFLICT (episode_id) DO UPDATE SET archived = 1`,
           p.id,
           now - inactiveH * HOUR,
           settings.nowPlaying ?? -1,

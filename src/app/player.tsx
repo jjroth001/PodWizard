@@ -14,6 +14,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { VideoSurface } from '@modules/player-core/src/VideoSurface';
 import { MARK_CHOICES, markAdBefore } from '@/ads/mark';
+import { AD_THRESHOLDS } from '@/ads/thresholds';
 import { showAdsSheet } from '@/components/ads-sheet';
 import { Artwork } from '@/components/artwork';
 import { Background } from '@/components/background';
@@ -26,7 +27,7 @@ import { showCustomSheet, showSheet } from '@/components/sheet';
 import { SpeedSlider } from '@/components/speed-slider';
 import { SkipButton } from '@/components/skip-button';
 import { Txt } from '@/components/text';
-import { DEFAULT_SETTINGS } from '@/db/settings';
+import { DEFAULT_SETTINGS, getSettings } from '@/db/settings';
 import { useDbQuery } from '@/db/use-db-query';
 import { useSettings } from '@/db/use-settings';
 import { clock, speedLabel } from '@/lib/format';
@@ -35,6 +36,7 @@ import { shareEpisode, shareEpisodeAt } from '@/lib/share';
 import { chapterAt, listChapters } from '@/player/chapters';
 import {
   bookmarkNow,
+  optionsFor,
   setPlaybackOption,
   setStopAtEndOfEpisode,
   seekTo,
@@ -115,7 +117,14 @@ export default function PlayerScreen() {
   const { width, height } = useWindowDimensions();
   // Swipe down anywhere to minimise the player (the scrubber and buttons keep their own touches).
   const drag = useSharedValue(0);
-  const close = () => router.back();
+  const close = () => {
+    if (router.canGoBack()) router.back();
+    else router.replace('/');
+  };
+  const leaveTo = (href: Parameters<typeof router.push>[0]) => {
+    if (router.canGoBack()) router.back();
+    setTimeout(() => router.push(href), 0);
+  };
   const swipeDown = Gesture.Pan()
     .activeOffsetY(14)
     .failOffsetX([-24, 24])
@@ -157,15 +166,19 @@ export default function PlayerScreen() {
 
   const ads =
     useDbQuery(
-      ['ad_segment'],
-      async (d) =>
-        episode
-          ? d.getAllAsync<{ start_s: number; end_s: number }>(
-              `SELECT start_s, end_s FROM ad_segment WHERE episode_id = ?
-                 AND COALESCE(user_verdict, 'ad') = 'ad'`,
-              episode.id,
-            )
-          : [],
+      ['ad_segment', 'podcast_settings', 'setting'],
+      async (d) => {
+        if (!episode) return [];
+        const [s, options] = await Promise.all([getSettings(d), optionsFor(d, episode.podcast_id)]);
+        if (!options.adSkip) return [];
+        const threshold = AD_THRESHOLDS[s.adSensitivity];
+        return d.getAllAsync<{ start_s: number; end_s: number }>(
+          `SELECT start_s, end_s FROM ad_segment WHERE episode_id = ?
+             AND COALESCE(user_verdict, CASE WHEN confidence >= ? THEN 'ad' END) = 'ad'`,
+          episode.id,
+          threshold,
+        );
+      },
       [episode?.id],
     ).data ?? [];
 
@@ -192,10 +205,10 @@ export default function PlayerScreen() {
         {
           label: 'Episode details',
           icon: 'info',
-          onPress: () => router.push(`/episode/${episode.id}`),
+          onPress: () => leaveTo(`/episode/${episode.id}`),
         },
-        { label: 'Chapters', icon: 'list', onPress: () => router.push('/chapters') },
-        { label: 'Transcript', icon: 'file-text', onPress: () => router.push('/transcript') },
+        { label: 'Chapters', icon: 'list', onPress: () => leaveTo('/chapters') },
+        { label: 'Transcript', icon: 'file-text', onPress: () => leaveTo('/transcript') },
         {
           label: 'Ads in this episode',
           hint: 'When they are, how they were found, and which are skipped',
@@ -226,7 +239,7 @@ export default function PlayerScreen() {
           icon: 'link',
           onPress: () => shareEpisodeAt(episode, positionMs / 1000, clock(positionMs)),
         },
-        { label: 'Make a clip', icon: 'scissors', onPress: () => router.push('/clip') },
+        { label: 'Make a clip', icon: 'scissors', onPress: () => leaveTo('/clip') },
         {
           label: 'Add to playlist',
           icon: 'playlist',
@@ -235,7 +248,7 @@ export default function PlayerScreen() {
         {
           label: 'Go to podcast',
           icon: 'squares-four',
-          onPress: () => router.push(`/podcast/${episode.podcast_id}`),
+          onPress: () => leaveTo(`/podcast/${episode.podcast_id}`),
         },
       ],
     });
@@ -306,7 +319,7 @@ export default function PlayerScreen() {
             { paddingTop: insets.top + Spacing.two, paddingBottom: insets.bottom + Spacing.three },
           ]}>
           <View style={styles.topBar}>
-            <IconButton icon="caret-down" label="Close player" onPress={() => router.back()} />
+            <IconButton icon="caret-down" label="Close player" onPress={close} />
             <View pointerEvents="none" style={styles.topTitle}>
               <Txt variant="meta" secondary>
                 Now playing
@@ -316,7 +329,7 @@ export default function PlayerScreen() {
             <IconButton
               label={queued ? `Up Next, ${queued} episode${queued === 1 ? '' : 's'}` : 'Up Next'}
               onPress={() => {
-                router.back();
+                if (router.canDismiss()) router.dismissAll();
                 router.navigate('/up-next');
               }}>
               <Icon name="queue" size={24} color={theme.text} />
@@ -361,7 +374,7 @@ export default function PlayerScreen() {
 
           {currentChapter ? (
             <Pressable
-              onPress={() => router.push('/chapters')}
+              onPress={() => leaveTo('/chapters')}
               accessibilityRole="button"
               accessibilityHint="Shows all chapters"
               style={[styles.chapterChip, { backgroundColor: theme.element }]}>
@@ -381,7 +394,7 @@ export default function PlayerScreen() {
               {episode.title}
             </Txt>
             <Pressable
-              onPress={() => router.push(`/podcast/${episode.podcast_id}`)}
+              onPress={() => leaveTo(`/podcast/${episode.podcast_id}`)}
               accessibilityRole="link">
               <Txt secondary style={styles.center} numberOfLines={1}>
                 {episode.podcast_title}
@@ -396,8 +409,11 @@ export default function PlayerScreen() {
             marks={chapters.map((c) => c.start_s * 1000)}
             bands={[
               ...chapters
-                .filter((c) => !c.selected && c.end_s != null)
-                .map((c) => ({ startMs: c.start_s * 1000, endMs: c.end_s! * 1000 })),
+                .filter((c) => !c.selected && (c.end_s != null || !!durationMs))
+                .map((c) => ({
+                  startMs: c.start_s * 1000,
+                  endMs: c.end_s != null ? c.end_s * 1000 : durationMs!,
+                })),
               ...ads.map((a) => ({ startMs: a.start_s * 1000, endMs: a.end_s * 1000 })),
             ]}
             onSeek={(ms) => void seekTo(ms)}

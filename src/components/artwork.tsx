@@ -1,5 +1,5 @@
 import { Image } from 'expo-image';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 
 import { PlayerCore } from '@modules/player-core/src';
@@ -38,11 +38,7 @@ const THUMBNAIL_MAX = 220;
 /** How long a cover that has to be fetched takes to fade in over its loading tile. */
 const FADE_MS = 200;
 
-/**
- * A cover whose small copy is already on the phone only has to be read, which takes a moment
- * at most: just enough of a fade that it doesn't pop, not enough to watch it arrive.
- */
-const SAVED_FADE_MS = 80;
+const MAX_CACHE = 1000;
 
 /**
  * Covers that have been on screen since the app opened. Those are in memory, or a quick read
@@ -56,12 +52,30 @@ const NOT_SAVED: SavedCover = { saved: false };
 /** What's known about covers on the phone, once it can't change (saved, colour worked out). */
 const savedCovers = new Map<string, SavedCover>();
 
+function markDisplayed(uri: string) {
+  if (displayed.has(uri)) return;
+  if (displayed.size >= MAX_CACHE) {
+    const oldest = displayed.values().next().value;
+    if (oldest !== undefined) displayed.delete(oldest);
+  }
+  displayed.add(uri);
+}
+
+function rememberSavedCover(uri: string, cover: SavedCover) {
+  if (savedCovers.has(uri)) return;
+  if (savedCovers.size >= MAX_CACHE) {
+    const oldest = savedCovers.keys().next().value;
+    if (oldest !== undefined) savedCovers.delete(oldest);
+  }
+  savedCovers.set(uri, cover);
+}
+
 /** Whether a cover's small copy is on the phone, and the colour the cover reads as. */
 function savedCover(uri: string): SavedCover {
   const known = savedCovers.get(uri);
   if (known) return known;
   const cover = PlayerCore?.artworkSaved(uri) ?? NOT_SAVED;
-  if (cover.saved && cover.color) savedCovers.set(uri, cover);
+  if (cover.saved && cover.color) rememberSavedCover(uri, cover);
   return cover;
 }
 
@@ -82,28 +96,50 @@ export function Artwork({
   style,
 }: Props) {
   const theme = useTheme();
-  // Which image failed, not just that one did: the mini player and the player keep one of these
-  // for as long as the app is open, and a single cover that wouldn't load (opened with no
-  // connection, say) used to leave every later episode's cover blank until the app restarted.
-  const [failedSource, setFailedSource] = useState<string | null>(null);
+  // Failed image URLs for the current `uri` (tracks both the full cover and any thumbnail
+  // fallback so persistent players never get stuck on a prior episode's error or loop).
+  const [failed, setFailed] = useState<{ uri: string; urls: string[] } | null>(null);
+  // Cover info kept in state + refreshed via effect on `uri` so React Compiler doesn't freeze a
+  // stale cache miss on mounted Artwork components.
+  const [coverState, setCoverState] = useState<{ uri: string; cover: SavedCover } | null>(() =>
+    uri ? { uri, cover: savedCover(uri) } : null,
+  );
+
+  useEffect(() => {
+    if (!uri) return;
+    let live = true;
+    Promise.resolve().then(() => {
+      if (!live) return;
+      const next = savedCover(uri);
+      setCoverState((prev) =>
+        prev?.uri === uri && prev.cover.saved === next.saved && prev.cover.color === next.color
+          ? prev
+          : { uri, cover: next },
+      );
+    });
+    return () => {
+      live = false;
+    };
+  }, [uri]);
+
+  const cover = !uri ? NOT_SAVED : coverState?.uri === uri ? coverState.cover : savedCover(uri);
+  const thumbSource = uri && PlayerCore ? PlayerCore.artworkThumbnail(uri) : null;
   const small = !!uri && size <= THUMBNAIL_MAX && !!PlayerCore;
-  const source = small ? (PlayerCore?.artworkThumbnail(uri) ?? uri) : uri;
-  const showImage = !!source && failedSource !== source;
-  const cover = uri ? savedCover(uri) : NOT_SAVED;
-  // Decided once, as this cover first appears (opening the app, opening a show from the
-  // library, a row scrolling back into view). A cover that changes later, like the player's,
-  // still fades to the next.
-  const [first] = useState(() => ({
-    source,
-    fadeMs: !source
-      ? FADE_MS
-      : displayed.has(source)
-        ? 0
-        : // Only the small copy is saved by the app; the player's big cover is fetched as before.
-          small && cover.saved
-          ? SAVED_FADE_MS
-          : FADE_MS,
-  }));
+  const primary = small ? (thumbSource ?? uri) : uri;
+  const failedUrls = uri && failed?.uri === uri ? failed.urls : [];
+  const canFallbackToThumb =
+    !small && !!uri && /^https?:\/\//i.test(uri) && !!thumbSource && thumbSource !== uri;
+  const source = !uri
+    ? null
+    : primary && !failedUrls.includes(primary)
+      ? primary
+      : canFallbackToThumb && !failedUrls.includes(thumbSource)
+        ? thumbSource
+        : null;
+  const showImage = !!source;
+  const fadeMs =
+    !source || displayed.has(source) || (!!uri && displayed.has(uri)) || cover.saved ? 0 : FADE_MS;
+
   return (
     <View
       style={[
@@ -120,16 +156,26 @@ export function Artwork({
       ]}>
       {showImage ? (
         <Image
-          source={{ uri: source! }}
+          source={{ uri: source }}
           style={StyleSheet.absoluteFill}
           contentFit="cover"
-          transition={source === first.source ? first.fadeMs : FADE_MS}
+          transition={fadeMs}
           cachePolicy="memory-disk"
           recyclingKey={source}
           onDisplay={() => {
-            if (source) displayed.add(source);
+            markDisplayed(source);
+            if (uri && !cover.saved) {
+              const fresh = savedCover(uri);
+              if (fresh.saved) setCoverState({ uri, cover: fresh });
+            }
           }}
-          onError={() => setFailedSource(source ?? null)}
+          onError={() => {
+            if (!uri) return;
+            setFailed((prev) => ({
+              uri,
+              urls: prev?.uri === uri ? [...prev.urls, source] : [source],
+            }));
+          }}
           accessibilityIgnoresInvertColors
         />
       ) : (

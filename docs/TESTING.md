@@ -21,7 +21,7 @@ need a second device or a car; skip those if you can't try them.
 - [ ] Search finds a podcast by name; opening it shows its episodes
 - [ ] Follow adds it to the library; Following → Unfollow removes it
 - [ ] Pasting a feed address and an Apple Podcasts link both work
-- [ ] Discover shows top charts; changing country or category changes them
+- [ ] Discover shows top charts; changing category changes them
 - [ ] Discover → Add Podcast Index (free key from api.podcastindex.org): a wrong key is refused; with a good one, search adds shows Apple doesn't have, and the list header switches to Trending on Podcast Index
 - [ ] OPML import from another app brings everything in; failures say why
 - [ ] OPML export opens the share sheet with a file
@@ -32,9 +32,9 @@ need a second device or a car; skip those if you can't try them.
 ## Library
 
 - [ ] Grid, large grid and list views all look right; only large grid and list show "N new"
-- [ ] Sorting from the ⋮ menu: date added, episode release date, recently played, name, drag & drop
+- [ ] Sorting from the View menu: date added, episode release date, recently played, name, drag & drop
 - [ ] Press and hold a podcast or folder, drag it somewhere else; the order sticks and the sort becomes drag & drop; dragging near the top or bottom scrolls
-- [ ] Folders: the folder button makes a new folder (name, colour, podcasts) and edits existing ones; a folder can sit between podcasts in your own order
+- [ ] Folders: View → Manage folders makes a new folder (name, colour, podcasts) and edits existing ones; a folder can sit between podcasts in your own order
 - [ ] Drag a podcast onto a folder and hold a moment: the folder grows and gets an outline; let go and the podcast is in the folder. Moving off the folder first just reorders. Folders don't shuffle while a podcast is dragged
 - [ ] Pull to refresh finds new episodes
 
@@ -48,7 +48,7 @@ need a second device or a car; skip those if you can't try them.
 - [ ] Swipe down closes the player smoothly; the player never scrolls
 - [ ] Tab bar and mini player stay on screen everywhere except the full player
 - [ ] The queue button on the mini player shows how many are in Up Next and opens it
-- [ ] Sleep timer: minutes, end of episode, end of chapter; fades out at the end
+- [ ] Sleep timer: minutes, end of episode; fades out at the end
 - [ ] In the sleep timer's last minute, two firm shakes buzz and add 5 minutes (also with the screen off); the setting is under Playback
 - [ ] Leaving the app, locking the phone and coming back keeps playing and keeps the place
 - [ ] After closing Pod Wizard completely, it reopens at the same episode and position

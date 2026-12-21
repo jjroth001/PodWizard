@@ -30,6 +30,16 @@ type Row = {
   folder_name: string | null;
 };
 
+const COLOR_NAMES: Record<string, string> = {
+  '#E07A5F': 'Coral',
+  '#F2B880': 'Apricot',
+  '#81B29A': 'Sage',
+  '#5B8DEF': 'Blue',
+  '#9B7BFF': 'Violet',
+  '#D9667A': 'Rose',
+  '#8C8A84': 'Stone',
+};
+
 /** Makes a folder, or edits one: its name, colour and which podcasts are in it. */
 export default function FolderEditScreen() {
   const db = useSQLiteContext();
@@ -100,7 +110,10 @@ export default function FolderEditScreen() {
         style: 'destructive',
         onPress: () => {
           if (folderId == null) return;
-          void deleteFolder(db, folderId).then(() => router.navigate('/'));
+          void deleteFolder(db, folderId).then(() => {
+            if (router.canDismiss()) router.dismissAll();
+            router.navigate('/');
+          });
         },
       },
     ]);
@@ -132,9 +145,10 @@ export default function FolderEditScreen() {
                 <Pressable
                   key={c}
                   onPress={() => setColor(c)}
+                  hitSlop={6}
                   accessibilityRole="radio"
                   accessibilityState={{ selected: c === color }}
-                  accessibilityLabel={`Colour ${c}`}
+                  accessibilityLabel={`Colour ${COLOR_NAMES[c] ?? c}`}
                   style={[
                     styles.swatch,
                     { backgroundColor: c },

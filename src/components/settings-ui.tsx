@@ -107,7 +107,9 @@ export function SettingsPage({ title, children }: { title: string; children: Rea
   const bottom = useTabBarSpace();
   return (
     <SubScreen title={title}>
-      <ScrollView contentContainerStyle={{ paddingTop: Spacing.two, paddingBottom: bottom }}>
+      <ScrollView
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={{ paddingTop: Spacing.two, paddingBottom: bottom }}>
         {children}
       </ScrollView>
     </SubScreen>

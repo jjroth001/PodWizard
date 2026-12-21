@@ -158,18 +158,10 @@ export async function removePodcastDownloads(db: SQLiteDatabase, podcastId: numb
   for (const row of rows) PlayerCore.deleteDownload(keyFor(row));
 }
 
-/** Whether a download belongs to a podcast that is no longer in the library at all. */
-async function podcastGone(db: SQLiteDatabase, key: string): Promise<boolean> {
-  const parts = splitKey(key); // null for other files kept here (speech models)
-  if (!parts) return false;
-  const row = await db.getFirstAsync('SELECT 1 FROM podcast WHERE id = ?', parts.podcastId);
-  return !row;
-}
-
 /**
  * Brings the library in line with the files on disk: finished downloads (including ones the
- * background refresh started) get their path; entries whose file is gone are cleared; files
- * whose podcast is gone are deleted.
+ * background refresh started) get their path; entries whose file is gone are cleared; stranded
+ * files whose episode is gone are deleted.
  */
 export async function reconcileDownloads(db: SQLiteDatabase) {
   if (!PlayerCore) return;
@@ -200,26 +192,30 @@ export async function reconcileDownloads(db: SQLiteDatabase) {
       await setDownloadState(db, row.id, status, uri);
     }
   }
+  const pendingInbox = new Set(PlayerCore.listInboxIds?.() ?? []);
   for (const [key, uri] of byKey) {
     if (known.has(key)) continue;
     const episode = await episodeForKey(db, key);
     // Only the background check starts downloads the library doesn't know about.
     if (episode) await setDownloadState(db, episode.id, 'done', uri, true);
-    // A file left behind by a podcast that's gone (unfollowed): nothing can play or remove it,
-    // so it would take up space for good.
-    else if (await podcastGone(db, key)) PlayerCore.deleteDownload(key);
+    // A file left behind by an unfollowed podcast or a rolled-off/mismatched episode: nothing
+    // can play or remove it, so it would take up space for good (unless its feed inbox is still waiting).
+    else if (!key.startsWith('model:')) {
+      const parts = splitKey(key);
+      if (!parts || !pendingInbox.has(parts.podcastId)) PlayerCore.deleteDownload(key);
+    }
   }
   for (const [key, state] of activeKeys) {
     if (known.has(key)) continue;
     const episode = await episodeForKey(db, key);
-    if (episode) await setDownloadState(db, episode.id, state, null);
+    if (episode) await setDownloadState(db, episode.id, state, null, true);
   }
 }
 
 /** Removes played downloads, oldest first, until the total fits the storage limit. */
 export async function enforceStorageCap(db: SQLiteDatabase) {
   if (!PlayerCore) return;
-  const { storageCapGb } = await getSettings(db);
+  const { storageCapGb, nowPlaying } = await getSettings(db);
   if (storageCapGb <= 0) return;
   const files = PlayerCore.listDownloads().filter((f) => !f.key.startsWith('model:'));
   let total = files.reduce((sum, f) => sum + f.bytes, 0);
@@ -228,7 +224,9 @@ export async function enforceStorageCap(db: SQLiteDatabase) {
   const bytes = new Map(files.map((f) => [f.uri, f.bytes]));
   const played = await db.getAllAsync<{ episode_id: number; local_path: string }>(
     `SELECT episode_id, local_path FROM episode_state
-     WHERE local_path IS NOT NULL AND played = 1 ORDER BY played_at`,
+     WHERE local_path IS NOT NULL AND played = 1 AND episode_id != ?
+     ORDER BY played_at`,
+    nowPlaying ?? -1,
   );
   for (const row of played) {
     if (total <= cap) break;
